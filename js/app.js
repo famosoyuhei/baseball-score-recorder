@@ -1649,18 +1649,20 @@ class BaseballApp {
         lines.push('');
         lines.push('at_bats');
         lines.push(this.csvRow([
-            'inning', 'half', 'team', 'battingOrder', 'playerId', 'result',
+            'inning', 'half', 'team', 'battingOrder', 'playerId', 'playerName', 'result',
             'resultDetail', 'runsScored', 'rbi', 'outs', 'createdAt'
         ]));
         atBats.forEach(atBat => {
             const inning = inningById.get(atBat.inningId);
             const isTop = inning?.isTopHalf === true;
+            const player = gameManager.findAtBatPlayer(game.players?.[isTop ? 'away' : 'home'] || [], atBat);
             lines.push(this.csvRow([
                 inning?.inning || '',
                 inning ? (isTop ? 'top' : 'bottom') : '',
                 inning ? (isTop ? game.awayTeam : game.homeTeam) : '',
                 atBat.battingOrder,
-                atBat.playerId,
+                player ? player.id : atBat.playerId,
+                player ? player.name : (typeof atBat.playerId === 'string' ? atBat.playerId : ''),
                 atBat.result,
                 atBat.resultDetail,
                 atBat.runsScored || 0,
@@ -5130,7 +5132,7 @@ class BaseballApp {
 
     async processDoublePlayInterference(interferingRunner) {
         const batter = gameManager.getCurrentBatter();
-        await gameManager.startAtBat(batter.name, batter.battingOrder);
+        await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
 
         // 妨害した走者と打者走者がアウト。ボールデッドなので他の走者は元の塁のまま
         const outs = Math.min(2, 3 - gameManager.currentGame.outs);
@@ -5148,7 +5150,7 @@ class BaseballApp {
     async processBatterRunnerInterference(interferenceType) {
         // 打者走者アウト、打席記録（安打なし、打数カウント）
         const batter = gameManager.getCurrentBatter();
-        await gameManager.startAtBat(batter.name, batter.battingOrder);
+        await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
 
         // ボールデッドなので走者は元の塁のまま。アウト加算・チェンジ・打順進行は通常の打席完了と共通
         await this.finalizeAtBat('offensive_interference', i18n.t(interferenceType), {
@@ -5192,7 +5194,7 @@ class BaseballApp {
             // 打球方向を選んだら安打として記録する
             this.showHitDirectionModal('single', async () => {
                 const batter = gameManager.getCurrentBatter();
-                await gameManager.startAtBat(batter.name, batter.battingOrder);
+                await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
                 await this.recordRunnerInterference('single', i18n.t(interferenceType), interferingRunner, batter);
             });
         });
@@ -5206,7 +5208,7 @@ class BaseballApp {
 
     async recordInterferenceFieldersChoice(interferenceType, interferingRunner) {
         const batter = gameManager.getCurrentBatter();
-        await gameManager.startAtBat(batter.name, batter.battingOrder);
+        await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
         await this.recordRunnerInterference('fielders_choice', i18n.t(interferenceType), interferingRunner, batter);
         this.showSuccess(`${i18n.t(interferenceType)}：走者アウト、打者は野選出塁`);
     }
@@ -9691,7 +9693,7 @@ class BaseballApp {
 
             // 通常の打席記録処理
             // 打席開始
-            await gameManager.startAtBat(batter.name, batter.battingOrder);
+            await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
 
             // エラー情報を処理
             if (this.currentErrors && this.currentErrors.length > 0) {
@@ -11402,7 +11404,7 @@ class BaseballApp {
             // 打席が開始されていない場合は開始
             if (!gameManager.currentAtBat) {
                 const batter = gameManager.getCurrentBatter();
-                await gameManager.startAtBat(batter.name, batter.battingOrder);
+                await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
             }
 
             // 死球の場合は特別処理（打席完了）
@@ -13400,7 +13402,7 @@ class BaseballApp {
         }
     }
 
-    // 選手の stats は打席と結び付いていないため、カードは記録済みの打席から集計する
+    // カードは記録済みの打席から集計する（進行中の打者の最新の状態をそのまま表示する）
     async updateBatterStatsCard(batter) {
         if (!batter) return;
         const request = this._batterCardRequest = (this._batterCardRequest || 0) + 1;
@@ -14050,14 +14052,13 @@ class BaseballApp {
                 }
             }
 
-            // プレイヤーマップ作成
-            const playerMap = {};
-            ['home', 'away'].forEach(team => {
-                (game.players[team] || []).forEach(p => { playerMap[p.id] = p; });
-            });
+            // 保存済みの成績は打席と結び付いていないことがあるので打席記録から集計する（保存はしない）
+            gameManager.rebuildBatterStats(game.players, allInnings.flatMap(inning =>
+                (atBatsByInningId[inning.id] || []).map(atBat =>
+                    ({ ...atBat, team: inning.isTopHalf ? 'away' : 'home' }))));
 
             document.getElementById('gameDetailBody').innerHTML =
-                this._buildGameDetailHTML(game, allInnings, atBatsByInningId, pitchesByAtBatId, playerMap);
+                this._buildGameDetailHTML(game, allInnings, atBatsByInningId, pitchesByAtBatId);
             document.getElementById('gameDetailTitle').textContent =
                 `${game.awayTeam || '?'} vs ${game.homeTeam || '?'}  ${new Date(game.date).toLocaleDateString()}`;
             document.getElementById('gameDetailShareBtn').dataset.gameId = gameId;
@@ -14072,14 +14073,14 @@ class BaseballApp {
         }
     }
 
-    _buildGameDetailHTML(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap) {
+    _buildGameDetailHTML(game, innings, atBatsByInningId, pitchesByAtBatId) {
         let html = this._buildScoreboard(game, innings);
         if (game.recordingLevel === 'batter' || game.recordingLevel === 'pitch') {
-            html += this._buildBattingTables(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap);
-            html += this._buildPitcherSummary(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap);
+            html += this._buildBattingTables(game, innings, atBatsByInningId, pitchesByAtBatId);
+            html += this._buildPitcherSummary(game, innings, atBatsByInningId, pitchesByAtBatId);
         }
         if (game.recordingLevel === 'pitch') {
-            html += this._buildPitchDetailSection(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap);
+            html += this._buildPitchDetailSection(game, innings, atBatsByInningId, pitchesByAtBatId);
         }
         return html;
     }
@@ -14100,7 +14101,7 @@ class BaseballApp {
     }
 
     // 球ごと記録の投球詳細セクション
-    _buildPitchDetailSection(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap) {
+    _buildPitchDetailSection(game, innings, atBatsByInningId, pitchesByAtBatId) {
         const sortedInnings = [...innings].sort((a, b) =>
             a.inning !== b.inning ? a.inning - b.inning : (a.isTopHalf ? -1 : 1));
 
@@ -14115,7 +14116,7 @@ class BaseballApp {
 
             let atBatBlocks = '';
             for (const ab of atBats) {
-                const player  = playerMap[ab.playerId];
+                const player  = gameManager.findAtBatPlayer(game.players[inn.isTopHalf ? 'away' : 'home'] || [], ab);
                 const name    = player ? player.name : `${ab.battingOrder}番`;
                 const { text: resText, isHit } = this._atBatCellText(ab);
                 const resCls  = isHit ? 'pd-result-hit' : '';
@@ -14253,7 +14254,7 @@ class BaseballApp {
         return { text, isHit, isWalk };
     }
 
-    _buildBattingTables(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap) {
+    _buildBattingTables(game, innings, atBatsByInningId, pitchesByAtBatId) {
         const awayInnings = innings.filter(i => i.isTopHalf).sort((a,b) => a.inning - b.inning);
         const homeInnings = innings.filter(i => !i.isTopHalf).sort((a,b) => a.inning - b.inning);
         const maxInning = Math.max(
@@ -14263,13 +14264,13 @@ class BaseballApp {
 
         let html = `<div class="game-detail-section">
             <h4 class="game-detail-section-title">${i18n.t('gameDetailBatting')}</h4>`;
-        html += this._buildTeamBattingGrid(game, 'away', awayInnings, atBatsByInningId, pitchesByAtBatId, playerMap, maxInning);
-        html += this._buildTeamBattingGrid(game, 'home', homeInnings, atBatsByInningId, pitchesByAtBatId, playerMap, maxInning);
+        html += this._buildTeamBattingGrid(game, 'away', awayInnings, atBatsByInningId, pitchesByAtBatId, maxInning);
+        html += this._buildTeamBattingGrid(game, 'home', homeInnings, atBatsByInningId, pitchesByAtBatId, maxInning);
         html += '</div>';
         return html;
     }
 
-    _buildTeamBattingGrid(game, team, teamInnings, atBatsByInningId, pitchesByAtBatId, playerMap, maxInning) {
+    _buildTeamBattingGrid(game, team, teamInnings, atBatsByInningId, pitchesByAtBatId, maxInning) {
         const teamName = team === 'away' ? game.awayTeam : game.homeTeam;
         const players = (game.players[team] || [])
             .filter(p => p.battingOrder > 0)
@@ -14376,7 +14377,7 @@ class BaseballApp {
         </div>`;
     }
 
-    _buildPitcherSummary(game, innings, atBatsByInningId, pitchesByAtBatId, playerMap) {
+    _buildPitcherSummary(game, innings, atBatsByInningId, pitchesByAtBatId) {
         const t = k => i18n.t(k);
         const isPitch = game.recordingLevel === 'pitch';
         const isBatterOrPitch = game.recordingLevel === 'batter' || isPitch;
@@ -14397,9 +14398,15 @@ class BaseballApp {
         ['away', 'home'].forEach(team => {
             const teamName = team === 'away' ? game.awayTeam : game.homeTeam;
             const pitchers = (game.players[team] || []).filter(p =>
-                p.stats && (p.stats.inningsPitched > 0 || p.position === 'P')
+                p.stats && (p.stats.inningsPitched > 0 || p.stats.hitsAllowed > 0 || p.position === 'P')
             );
             if (pitchers.length === 0) return;
+
+            // 投手が1人なら相手の安打がそのまま被安打。複数なら記録済みの値を使う
+            const opponentHits = (innings || [])
+                .filter(inning => (inning.isTopHalf ? 'home' : 'away') === team)
+                .flatMap(inning => atBatsByInningId[inning.id] || [])
+                .filter(atBat => gameManager.isHitResult(atBat.result)).length;
 
             const pitchCol   = isPitch        ? `<th>球数</th>`          : '';
             const erEraCol   = isBatterOrPitch ? `<th title="自責点">ER</th><th title="防御率">ERA</th>` : '';
@@ -14432,7 +14439,7 @@ class BaseballApp {
                     : '';
                 html += `<tr>
                     <td>${p.name}</td><td>${ipStr}</td>
-                    <td>${p.stats.hits || 0}</td><td>${p.stats.strikeoutsPitched || 0}</td>
+                    <td>${pitchers.length === 1 ? opponentHits : (p.stats.hitsAllowed ?? '-')}</td><td>${p.stats.strikeoutsPitched || 0}</td>
                     <td>${p.stats.walksAllowed || 0}</td><td>${p.stats.hitByPitchAllowed || 0}</td>
                     <td class="runs-allowed-cell">${runsAllowed}</td>
                     ${erEraTds}
@@ -16254,7 +16261,7 @@ class BaseballApp {
         if (inningData.atBats && inningData.atBats.length > 0) {
             inningData.atBats.forEach(atBat => {
                 const team = isTopHalf ? 'away' : 'home';
-                const player = game.players[team].find(p => p.id === atBat.playerId) ||
+                const player = gameManager.findAtBatPlayer(game.players[team], atBat) ||
                               game.players[team].find(p => p.battingOrder === atBat.battingOrder);
 
                 atBats.push({

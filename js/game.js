@@ -457,10 +457,11 @@ class GameManager {
         const innings = await storage.getInningsByGame(gameId);
         this.currentGame.innings = innings.map(inning => Inning.fromJSON(inning));
 
-        const players = await storage.getPlayersByTeam('home');
-        const awayPlayers = await storage.getPlayersByTeam('away');
-        this.currentGame.players.home = players.map(player => Player.fromJSON(player));
-        this.currentGame.players.away = awayPlayers.map(player => Player.fromJSON(player));
+        // 選手は試合データに保存されたものを使う（players ストアは試合を区別しないため他の試合の選手が混ざる）
+        for (const team of ['home', 'away']) {
+            this.currentGame.players[team] = (this.currentGame.players?.[team] || [])
+                .map(player => Player.fromJSON(player));
+        }
 
         // 古い形式のサフィックス（番、º、°）を選手名から除去
         const cleaned = await this.cleanPlayerNameSuffixes();
@@ -470,6 +471,16 @@ class GameManager {
             console.log('💾 Saving cleaned player data...');
             await this.saveGame();
         }
+
+        // 選手名で保存された打席も数えられるよう、打者成績は打席記録から作り直す
+        const atBats = [];
+        for (const inning of this.currentGame.innings) {
+            const team = inning.isTopHalf ? 'away' : 'home';
+            for (const atBat of await storage.getAtBatsByInning(inning.id)) {
+                atBats.push({ ...atBat, team });
+            }
+        }
+        this.rebuildBatterStats(this.currentGame.players, atBats);
 
         // 保存済みの履歴ジャーナルがあれば読み込む（無い試合は空から開始）
         await this._journalLoadPersisted(gameId);
@@ -629,7 +640,9 @@ class GameManager {
         const atBatId = await storage.saveAtBat(this.currentAtBat.toJSON());
         this.currentAtBat.id = atBatId;
 
-        this.currentGame.currentBatter = playerId;
+        const battingTeam = this.currentGame.isTopHalf ? 'away' : 'home';
+        const batter = this.findAtBatPlayer(this.currentGame.players[battingTeam], this.currentAtBat);
+        this.currentGame.currentBatter = batter ? batter.name : playerId;
         this.currentGame.balls = 0;
         this.currentGame.strikes = 0;
 
@@ -767,7 +780,7 @@ class GameManager {
         await storage.saveAtBat(this.currentAtBat.toJSON());
 
         this.updateInningStats(result, runs, earnedRuns !== null ? earnedRuns : runs);
-        this.updatePlayerStats(this.currentAtBat.playerId, result, runs, rbis);
+        this.updatePlayerStats(this.currentAtBat);
         this.updatePitcherStats(result, options.outsOnPlay);
 
         if (this.isOutResult(result) && !options.outsAlreadyApplied) {
@@ -1212,55 +1225,78 @@ class GameManager {
         }
     }
 
-    updatePlayerStats(playerId, result, runs, rbis) {
-        const team = this.currentGame.isTopHalf ? 'away' : 'home';
-        const player = this.currentGame.players[team].find(p => p.id === playerId);
+    /**
+     * 打席の打者を選手一覧から探す。playerId は選手IDだが、
+     * 過去の記録には選手名や打順番号（"3"）が入っている。
+     */
+    findAtBatPlayer(players, atBat) {
+        const { playerId, battingOrder } = atBat;
+        const byId = players.find(p => p.id === playerId);
+        if (byId || typeof playerId !== 'string') return byId || null;
 
-        if (player) {
-            if (!player.stats) player.stats = {};
-            const nonAtBatResults = [
-                'walk',
-                'intentional_walk',
-                'hit_by_pitch',
-                'sacrifice_bunt',
-                'sacrifice_fly',
-                'catcher_interference'
-            ];
-            if (!nonAtBatResults.includes(result)) {
-                player.stats.atBats = (player.stats.atBats || 0) + 1;
-            }
-            if (this.isHitResult(result)) {
-                player.stats.hits++;
+        const named = players.filter(p => p.name === playerId);
+        const sameOrder = named.find(p => p.battingOrder === battingOrder);
+        if (sameOrder) return sameOrder;
 
-                // 安打種別ごとのカウント
-                if (result === 'single') player.stats.singles++;
-                else if (result === 'double') player.stats.doubles++;
-                else if (result === 'triple') player.stats.triples++;
-                else if (result === 'homerun') player.stats.homeruns++;
-            }
-            player.stats.runs += runs;
-            player.stats.rbis += rbis;
-            if (result === 'walk') {
-                player.stats.walks++;
-            }
-            if (result === 'sacrifice_bunt') {
-                player.stats.sacrificeBunts = (player.stats.sacrificeBunts || 0) + 1;
-            }
-            if (result === 'sacrifice_fly') {
-                player.stats.sacrificeFlies = (player.stats.sacrificeFlies || 0) + 1;
-            }
-            if (result === 'strikeout' || result === 'strikeout_passed_ball') {
-                player.stats.strikeouts++;
-            }
-            if (result === 'ground_double_play' || result === 'fly_double_play' || result === 'liner_double_play') {
-                if (player.stats.doublePlaysBatted === undefined) player.stats.doublePlaysBatted = 0;
-                player.stats.doublePlaysBatted++;
-            }
-            if (result === 'ground_triple_play' || result === 'fly_triple_play' || result === 'liner_triple_play') {
-                if (player.stats.triplePlaysBatted === undefined) player.stats.triplePlaysBatted = 0;
-                player.stats.triplePlaysBatted++;
-            }
+        const order = Number(playerId.match(/^(\d+)(番|º|°)?$/)?.[1]);
+        if (order) {
+            // 打順番号のままの打席は名前を後から登録した本人とみなす（代打は前の打者の分を引き継がない）
+            if (order !== battingOrder) return null;
+            const candidates = players.filter(p => p.battingOrder === order && p.position !== '打');
+            return candidates.find(p => p.isStarter) || candidates[0] || null;
         }
+        return named.length === 1 ? named[0] : null;
+    }
+
+    // 1打席分を打者成績に加える（記録時と再計算で共通）
+    applyBatterStats(player, atBat) {
+        const result = atBat.result;
+        // 中断した打席と結果のない打席は数えない
+        if (!player || !result || atBat.interrupted) return;
+        if (!player.stats) player.stats = {};
+        const add = (key, value = 1) => { player.stats[key] = (player.stats[key] || 0) + value; };
+
+        const notAtBat = ['walk', 'intentional_walk', 'hit_by_pitch', 'sacrifice_bunt', 'sacrifice_fly',
+            'interference', 'catcher_interference', 'catchers_interference', 'obstruction'];
+        if (!notAtBat.includes(result)) add('atBats');
+
+        if (this.isHitResult(result)) {
+            add('hits');
+            add({ single: 'singles', double: 'doubles', triple: 'triples', homerun: 'homeruns' }[result]);
+        }
+        // 走者としての生還は選手ごとに追跡していないため、打者の得点は本塁打だけ数える
+        if (result === 'homerun') add('runs');
+        add('rbis', atBat.rbis || 0);
+
+        if (result === 'walk' || result === 'intentional_walk') add('walks');
+        if (result === 'hit_by_pitch') add('hitByPitch');
+        if (result.startsWith('strikeout')) add('strikeouts');
+        if (result === 'sacrifice_bunt') { add('sacrificeBunts'); add('sacrifices'); }
+        if (result === 'sacrifice_fly') { add('sacrificeFlies'); add('sacrifices'); }
+        if (result.endsWith('_double_play')) add('doublePlaysBatted');
+        if (result.endsWith('_triple_play')) add('triplePlaysBatted');
+    }
+
+    resetBatterStats(player) {
+        if (!player.stats) return;
+        ['atBats', 'hits', 'singles', 'doubles', 'triples', 'homeruns', 'rbis', 'runs', 'walks',
+            'strikeouts', 'hitByPitch', 'sacrifices', 'sacrificeBunts', 'sacrificeFlies',
+            'doublePlaysBatted', 'triplePlaysBatted'].forEach(key => { player.stats[key] = 0; });
+    }
+
+    // 打者成績を打席記録から作り直す。atBats には攻撃側の team が必要
+    rebuildBatterStats(playersByTeam, atBats) {
+        ['home', 'away'].forEach(team => {
+            (playersByTeam[team] || []).forEach(player => this.resetBatterStats(player));
+        });
+        atBats.forEach(atBat => {
+            this.applyBatterStats(this.findAtBatPlayer(playersByTeam[atBat.team] || [], atBat), atBat);
+        });
+    }
+
+    updatePlayerStats(atBat) {
+        const team = this.currentGame.isTopHalf ? 'away' : 'home';
+        this.applyBatterStats(this.findAtBatPlayer(this.currentGame.players[team], atBat), atBat);
     }
 
     updatePitcherStats(result, outsOnPlay) {
@@ -1297,6 +1333,11 @@ class GameManager {
             // 与死球
             if (result === 'hit_by_pitch') {
                 pitcher.stats.hitByPitchAllowed++;
+            }
+
+            // 被安打
+            if (this.isHitResult(result)) {
+                pitcher.stats.hitsAllowed = (pitcher.stats.hitsAllowed || 0) + 1;
             }
         }
     }
@@ -1405,6 +1446,11 @@ class GameManager {
         if (result === 'hit_by_pitch') {
             pitcher.stats.hitByPitchAllowed++;
         }
+
+        // 被安打
+        if (this.isHitResult(result)) {
+            pitcher.stats.hitsAllowed = (pitcher.stats.hitsAllowed || 0) + 1;
+        }
     }
 
     isOutResult(result) {
@@ -1425,26 +1471,15 @@ class GameManager {
 
     // この試合の打席記録から、指定した打者の成績を集計する
     getBatterTotals(atBats, batter) {
-        const totals = { atBats: 0, hits: 0, rbis: 0, walks: 0, hitByPitch: 0, sacrificeFlies: 0 };
-        // 打席の playerId には選手ID・選手名・打順番号のいずれかが入っている。
-        // 打順番号のままの打席は名前を後から登録した本人とみなす（代打は前の打者の分を引き継がない）
-        const isOwnPlaceholder = (value) => batter.position !== '打' && typeof value === 'string' &&
-            Number(value.match(/^(\d+)(番|º|°)?$/)?.[1]) === batter.battingOrder;
-        const notAtBat = ['walk', 'intentional_walk', 'hit_by_pitch', 'sacrifice_bunt', 'sacrifice_fly', 'catcher_interference'];
+        const players = this.currentGame.players[batter.team];
+        const owner = players.find(p => p.id === batter.id);
+        const tally = { stats: { atBats: 0, hits: 0, rbis: 0, walks: 0, hitByPitch: 0, sacrificeFlies: 0 } };
 
-        atBats.filter(atBat => atBat.result &&
-            atBat.team === batter.team &&
-            atBat.battingOrder === batter.battingOrder &&
-            (atBat.playerId === batter.id || atBat.playerId === batter.name || isOwnPlaceholder(atBat.playerId))
-        ).forEach(atBat => {
-            if (!notAtBat.includes(atBat.result)) totals.atBats++;
-            if (this.isHitResult(atBat.result)) totals.hits++;
-            if (atBat.result === 'walk' || atBat.result === 'intentional_walk') totals.walks++;
-            if (atBat.result === 'hit_by_pitch') totals.hitByPitch++;
-            if (atBat.result === 'sacrifice_fly') totals.sacrificeFlies++;
-            totals.rbis += atBat.rbis || 0;
-        });
-        return totals;
+        atBats.filter(atBat => atBat.team === batter.team &&
+            // 選手データがない打者は打席に保存した名前（打順番号）で照合する
+            (owner ? this.findAtBatPlayer(players, atBat) === owner : atBat.playerId === batter.name)
+        ).forEach(atBat => this.applyBatterStats(tally, atBat));
+        return tally.stats;
     }
 
     // 犠打が可能かどうかを判定
@@ -2270,7 +2305,9 @@ class GameManager {
         console.log('getCurrentBatter - available players:', this.currentGame.players[team]);
 
         // 実際の選手データから取得
-        const player = this.currentGame.players[team].find(p => p.battingOrder === battingOrder);
+        // 交代で同じ打順に複数いる場合は出場中の選手
+        const sameOrder = this.currentGame.players[team].filter(p => p.battingOrder === battingOrder);
+        const player = sameOrder.find(p => p.isActive !== false) || sameOrder[0];
 
         console.log('getCurrentBatter - found player:', player);
 
@@ -2791,15 +2828,16 @@ class GameManager {
             innings.push(this.currentInning);
         }
 
-        for (const inning of innings) {
-            if (inning.id) {
-                const atBats = await storage.getAtBatsByInning(inning.id);
+        // 打席の取り消し後は同じイニングが innings に二重に入ることがある
+        const uniqueInnings = new Map(innings.filter(inning => inning.id).map(inning => [inning.id, inning]));
 
-                // 各打席に追加情報を付与
-                for (const atBat of atBats) {
-                    const enrichedAtBat = await this.enrichAtBatData(atBat, inning);
-                    allAtBats.push(enrichedAtBat);
-                }
+        for (const inning of uniqueInnings.values()) {
+            const atBats = await storage.getAtBatsByInning(inning.id);
+
+            // 各打席に追加情報を付与
+            for (const atBat of atBats) {
+                const enrichedAtBat = await this.enrichAtBatData(atBat, inning);
+                allAtBats.push(enrichedAtBat);
             }
         }
 
@@ -2814,11 +2852,11 @@ class GameManager {
      */
     async enrichAtBatData(atBat, inning) {
         const team = inning.isTopHalf ? 'away' : 'home';
-        const player = this.currentGame.players[team].find(p => p.id === atBat.playerId);
+        const player = this.findAtBatPlayer(this.currentGame.players[team], atBat);
 
         return {
             ...atBat,
-            playerName: player ? player.name : '不明',
+            playerName: player ? player.name : (typeof atBat.playerId === 'string' ? atBat.playerId : '不明'),
             battingOrder: atBat.battingOrder,
             inningNumber: inning.inning,
             isTopHalf: inning.isTopHalf,
@@ -2922,9 +2960,6 @@ class GameManager {
                     this.currentGame.teamStats[battingTeam].hits++;
                 }
 
-                // 打者統計を更新
-                this.updatePlayerStatsFromAtBat(atBat, battingTeam);
-
                 // 投手統計を更新（守備側チームの現投手）
                 const pitchingTeam = inning.isTopHalf ? 'home' : 'away';
                 this._updatePitcherStatsFromAtBat(atBat, pitchingTeam, inning);
@@ -2959,6 +2994,9 @@ class GameManager {
             await storage.saveInning(inning.toJSON());
         }
 
+        // 打者成績は進行中のイニングも含めて作り直す
+        this.rebuildBatterStats(this.currentGame.players, await this.getAllAtBats());
+
         console.log('統計再計算完了');
     }
 
@@ -2980,100 +3018,18 @@ class GameManager {
         ['home', 'away'].forEach(team => {
             this.currentGame.players[team].forEach(player => {
                 if (player.stats) {
-                    // 打者統計
-                    player.stats.atBats = 0;
-                    player.stats.hits = 0;
-                    player.stats.singles = 0;
-                    player.stats.doubles = 0;
-                    player.stats.triples = 0;
-                    player.stats.homeruns = 0;
-                    player.stats.rbis = 0;
-                    player.stats.runs = 0;
-                    player.stats.walks = 0;
-                    player.stats.strikeouts = 0;
-                    player.stats.hitByPitch = 0;
-                    player.stats.sacrifices = 0;
-                    player.stats.doublePlaysBatted = 0;
-                    player.stats.triplePlaysBatted = 0;
+                    this.resetBatterStats(player);
                     // 投手統計
                     player.stats.inningsPitched = 0;
                     player.stats.strikeoutsPitched = 0;
                     player.stats.walksAllowed = 0;
                     player.stats.hitByPitchAllowed = 0;
+                    player.stats.hitsAllowed = 0;
                     player.stats.runsAllowed = 0;
                     player.stats.earnedRuns = 0;
                 }
             });
         });
-    }
-
-    /**
-     * 打席データから選手統計を更新
-     */
-    updatePlayerStatsFromAtBat(atBat, team) {
-        const player = this.currentGame.players[team].find(p => p.id === atBat.playerId);
-        // 中断した打席は打席数に数えない
-        if (!player || !player.stats || atBat.interrupted) return;
-
-        const result = atBat.result;
-
-        // 打数カウント（四球・死球・犠打・犠飛は除く）
-        if (!['walk', 'hit_by_pitch', 'sacrifice_bunt', 'sacrifice_fly'].includes(result)) {
-            player.stats.atBats++;
-        }
-
-        // 安打
-        if (this.isHitResult(result)) {
-            player.stats.hits++;
-
-            switch(result) {
-                case 'single':
-                    player.stats.singles++;
-                    break;
-                case 'double':
-                    player.stats.doubles++;
-                    break;
-                case 'triple':
-                    player.stats.triples++;
-                    break;
-                case 'homerun':
-                    player.stats.homeruns++;
-                    player.stats.runs++; // 本塁打は打者も得点
-                    break;
-            }
-        }
-
-        // 打点
-        if (atBat.rbis) {
-            player.stats.rbis += atBat.rbis;
-        }
-
-        // 四球・死球
-        if (result === 'walk') {
-            player.stats.walks++;
-        } else if (result === 'hit_by_pitch') {
-            player.stats.hitByPitch++;
-        }
-
-        // 三振
-        if (result === 'strikeout' || result === 'strikeout_passed_ball') {
-            player.stats.strikeouts++;
-        }
-
-        // 犠打・犠飛
-        if (result === 'sacrifice_bunt' || result === 'sacrifice_fly') {
-            player.stats.sacrifices++;
-        }
-
-        // 打者としての併殺打・三重殺
-        if (result === 'ground_double_play' || result === 'fly_double_play' || result === 'liner_double_play') {
-            if (player.stats.doublePlaysBatted === undefined) player.stats.doublePlaysBatted = 0;
-            player.stats.doublePlaysBatted++;
-        }
-        if (result === 'ground_triple_play' || result === 'fly_triple_play' || result === 'liner_triple_play') {
-            if (player.stats.triplePlaysBatted === undefined) player.stats.triplePlaysBatted = 0;
-            player.stats.triplePlaysBatted++;
-        }
     }
 
     /**
@@ -3216,7 +3172,7 @@ class GameManager {
             // 打席が開始されていない場合は開始
             if (!this.currentAtBat) {
                 const batter = this.getCurrentBatter();
-                await this.startAtBat(batter.id || 'batter', batter.battingOrder);
+                await this.startAtBat(batter.id ?? batter.name, batter.battingOrder);
             }
 
             // クイック記録フラグを設定
@@ -3240,7 +3196,7 @@ class GameManager {
 
             // 統計更新
             this.updateInningStats(result, options.runs || 0);
-            this.updatePlayerStats(this.currentAtBat.playerId, result, options.runs || 0, options.rbis || 0);
+            this.updatePlayerStats(this.currentAtBat);
 
             // アウトカウント処理
             if (this.isOutResult(result)) {
