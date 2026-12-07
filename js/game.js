@@ -1409,7 +1409,8 @@ class GameManager {
             'groundout', 'flyout', 'lineout',
             'ground_double_play', 'fly_double_play', 'liner_double_play',
             'ground_triple_play', 'fly_triple_play', 'liner_triple_play',
-            'sacrifice_bunt', 'sacrifice_fly', 'intentional_drop'
+            'sacrifice_bunt', 'sacrifice_fly', 'intentional_drop',
+            'popout', 'foulout', 'infield_fly', 'illegal_batted_ball', 'offensive_interference'
         ].includes(result);
     }
 

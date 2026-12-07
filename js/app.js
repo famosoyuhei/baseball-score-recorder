@@ -5147,33 +5147,18 @@ class BaseballApp {
     }
 
     async processBatterRunnerInterference(interferenceType) {
-        // 打者走者アウト、打席記録
-        gameManager.currentGame.outs++;
-
-        // 打席記録（安打なし、打数カウント）
+        // 打者走者アウト、打席記録（安打なし、打数カウント）
         const batter = gameManager.getCurrentBatter();
         await gameManager.startAtBat(batter.name, batter.battingOrder);
 
-        await gameManager.recordAtBat({
-            result: 'offensive_interference',
-            resultDetail: i18n.t(interferenceType),
-            runs: 0,
-            rbis: 0,
-            runnersAfter: gameManager.currentGame.runnersOnBase
-        });
-
-        await gameManager.saveGame();
-        this.updateGameDisplay();
-        this.clearBatterForm();
+        // ボールデッドなので走者は元の塁のまま。アウト加算・チェンジ・打順進行は通常の打席完了と共通
+        await this.finalizeAtBat('offensive_interference', i18n.t(interferenceType), {
+            newRunners: { ...gameManager.currentGame.runnersOnBase },
+            runsScored: 0,
+            batterResult: 'out'
+        }, batter);
 
         this.showSuccess(`${i18n.t(interferenceType)}：打者走者アウト`);
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            await gameManager.endHalfInning();
-            this.updateCurrentInningDisplay();
-            this.loadInningHistory();
-        }
     }
 
     async processRunnerInterference(interferenceType, interferingRunner, config) {
