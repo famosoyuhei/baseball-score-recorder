@@ -1466,10 +1466,56 @@ class GameManager {
         return true;
     }
 
+    /**
+     * 半イニング終了時に進行中の打席を手放す。
+     * 打席途中の第3アウト（盗塁死・牽制死など）では中断した打席として印を付けて返す。
+     * 打順は進めないため、同じ打者が次の攻撃の先頭打者になる。
+     * @returns {AtBat|null} 中断した打席（完了済み・打席なしの場合は null）
+     */
+    _detachCurrentAtBat() {
+        const atBat = this.currentAtBat;
+        this.currentAtBat = null;
+        if (!atBat || atBat.endTime) return null;
+
+        atBat.interrupted = true;
+        atBat.endTime = this.currentInning.endTime;
+        atBat.finalCount = {
+            balls: this.currentGame.balls,
+            strikes: this.currentGame.strikes
+        };
+        atBat.runnersAfterPlay = { ...this.currentGame.runnersOnBase };
+        return atBat;
+    }
+
+    /** 第3アウトの取り消し: 現在のイニングで中断した打席を投球ごと再開する */
+    async _resumeInterruptedAtBat() {
+        const atBats = await storage.getAtBatsByInning(this.currentInning.id);
+        const data = atBats.find(ab => ab.interrupted);
+        if (!data) return;
+
+        const atBat = AtBat.fromJSON(data);
+        delete atBat.interrupted;
+        atBat.endTime = null;
+        atBat.finalCount = { balls: 0, strikes: 0 };
+        const pitches = await storage.getPitchesByAtBat(atBat.id);
+        atBat.pitches = pitches
+            .sort((a, b) => a.pitchNumber - b.pitchNumber)
+            .map(p => Pitch.fromJSON(p));
+        this.currentAtBat = atBat;
+        await storage.saveAtBat(atBat.toJSON());
+    }
+
     async endHalfInning() {
         if (!this.currentInning) return;
 
         this.currentInning.endTime = new Date().toISOString();
+
+        // 打席は半イニングをまたがない。呼び出し元が await しない場合でも
+        // 次の投球が混ざらないよう、最初の await より前に切り離す
+        const interruptedAtBat = this._detachCurrentAtBat();
+        if (interruptedAtBat) {
+            await storage.saveAtBat(interruptedAtBat.toJSON());
+        }
 
         // 投手に失点を記録（責任走者ルールに基づき複数投手に配分）
         const pitchingTeam = this.currentInning.isTopHalf ? 'home' : 'away';
@@ -1950,6 +1996,8 @@ class GameManager {
         const allAtBats = await this.getAllAtBats();
         if (!allAtBats.length) return null;
         const lastAtBat = allAtBats[allAtBats.length - 1];
+        // 中断した打席は投球で完了していないため対象外（走者のアウトまで消してしまう）
+        if (lastAtBat.interrupted) return null;
 
         const pitches = await storage.getPitchesByAtBat(lastAtBat.id);
         if (!pitches.length) return null;
@@ -2046,6 +2094,8 @@ class GameManager {
                 this.currentInning.hits = snap.inningHits ?? finalStats.hits;
                 this.currentInning.errors = snap.inningErrors ?? finalStats.errors;
                 await storage.saveInning(this.currentInning.toJSON());
+
+                await this._resumeInterruptedAtBat();
             }
         } else if (this.currentInning && snap.inningRuns !== undefined) {
             // 同じイニング内の取り消し（従来動作）
@@ -2923,7 +2973,8 @@ class GameManager {
      */
     updatePlayerStatsFromAtBat(atBat, team) {
         const player = this.currentGame.players[team].find(p => p.id === atBat.playerId);
-        if (!player || !player.stats) return;
+        // 中断した打席は打席数に数えない
+        if (!player || !player.stats || atBat.interrupted) return;
 
         const result = atBat.result;
 

@@ -1438,13 +1438,15 @@ class BaseballApp {
         const innings = [...(bundle.innings || [])].sort((a, b) =>
             a.inning !== b.inning ? a.inning - b.inning : (a.isTopHalf ? -1 : 1)
         );
-        const atBats = [...(bundle.atBats || [])].sort((a, b) =>
-            (a.inningId || 0) - (b.inningId || 0) || (a.createdAt || a.id || 0) - (b.createdAt || b.id || 0)
-        );
+        const atBats = [...(bundle.atBats || [])]
+            .filter(atBat => !(atBat.interrupted && !atBat.result))
+            .sort((a, b) =>
+                (a.inningId || 0) - (b.inningId || 0) || (a.createdAt || a.id || 0) - (b.createdAt || b.id || 0)
+            );
         const inningById = new Map(innings.map(inning => [inning.id, inning]));
         const score = this.getLineScoreData(game, innings);
         const classification = this.normalizeGameClassification(game.classification);
-        const title = `${game.awayTeam || '?'} ${score.awayScore} - ${score.homeScore} ${game.homeTeam || '?'}`;
+        const title =`${game.awayTeam || '?'} ${score.awayScore} - ${score.homeScore} ${game.homeTeam || '?'}`;
         const dateText = game.date ? new Date(game.date).toLocaleDateString() : '';
         const escapedTitle = this.escapeHtml(title);
         const scoreHeaders = score.headers
@@ -9141,6 +9143,12 @@ class BaseballApp {
 
         // 走者プレーをログに記録
         await this.recordBaserunningEvent(playType, runnerBase, runnerId);
+
+        // 3アウトチェンジ。遷移の完了を待ってから、呼び出し元がジャーナル確定と画面更新を行う
+        const isOutPlay = playType === 'steal_failure' || playType === 'pickoff_out';
+        if (isOutPlay && gameManager.currentGame.outs >= 3) {
+            await gameManager.endHalfInning();
+        }
     }
 
     processStealSuccess(runnerBase) {
@@ -9177,11 +9185,6 @@ class BaseballApp {
         gameManager.currentGame.outs++;
 
         this.showSuccess(`${runnerBase === 'first' ? '1' : runnerBase === 'second' ? '2' : '3'}塁走者が盗塁死しました`);
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            gameManager.endHalfInning();
-        }
     }
 
     processPickoffOut(runnerBase) {
@@ -9192,11 +9195,6 @@ class BaseballApp {
         gameManager.currentGame.outs++;
 
         this.showSuccess(`${runnerBase === 'first' ? '1' : runnerBase === 'second' ? '2' : '3'}塁走者が牽制死しました`);
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            gameManager.endHalfInning();
-        }
     }
 
     processBalk() {
@@ -9279,9 +9277,10 @@ class BaseballApp {
 
     updatePitchHistory() {
         const historyEl = document.getElementById('pitchHistoryList');
-        if (!historyEl || !gameManager.currentAtBat) return;
+        if (!historyEl) return;
 
-        const pitches = gameManager.currentAtBat.pitches || [];
+        // 打席がない（打席の区切り・半イニング交代直後）ときは前の打者の投球を残さない
+        const pitches = gameManager.currentAtBat?.pitches || [];
 
         if (pitches.length === 0) {
             historyEl.innerHTML = `<p class="no-pitches">まだ投球がありません</p>`;
@@ -10814,8 +10813,9 @@ class BaseballApp {
         if (!historyEl || !gameManager.currentGame) return;
 
         try {
-            // 打席履歴を取得
-            const atBats = await gameManager.getAllAtBats();
+            // 打席履歴を取得（打席途中の第3アウトで中断した打席は結果がないので出さない）
+            const atBats = (await gameManager.getAllAtBats())
+                .filter(atBat => !(atBat.interrupted && !atBat.result));
 
             if (atBats.length === 0) {
                 historyEl.innerHTML = `
