@@ -1039,7 +1039,7 @@ class GameManager {
      * @param {boolean} batterIsEarned - 打者が自責点対象かどうか
      * @returns {{ earnedRunsScored: number, newEarnedStatus: object }}
      */
-    calculateEarnedAdvancement(oldRunners, oldEarnedStatus, newRunners, runsScored, batterIsEarned) {
+    calculateEarnedAdvancement(oldRunners, oldEarnedStatus, newRunners, runsScored, batterIsEarned, runnersOut = []) {
         const virtualOuts = (this.currentInning && this.currentInning.virtualOuts) || 0;
 
         // 進塁後の各走者の自責点ステータスを構築
@@ -1071,6 +1071,7 @@ class GameManager {
         for (const base of ['third', 'second', 'first']) {
             if (!oldRunners[base] || runsToAccount <= 0) continue;
             if (newValues.has(oldRunners[base])) continue; // まだ塁上にいる
+            if (runnersOut.includes(base)) continue; // アウトと分かっている走者は得点していない
             // この走者は得点またはアウト（runsScored分を自責点チェック対象とする）
             if (oldEarnedStatus[base]) earnedRunsScored++;
             runsToAccount--;
@@ -1124,7 +1125,7 @@ class GameManager {
 
     // 打席結果後の責任走者担当投手を計算
     // midAtBatChange: { previousPitcherId, balls, strikes } | null
-    calculateResponsiblePitcherAdvancement(oldRunners, oldResponsiblePitcher, newRunners, runsScored, atBatResult, midAtBatChange) {
+    calculateResponsiblePitcherAdvancement(oldRunners, oldResponsiblePitcher, newRunners, runsScored, atBatResult, midAtBatChange, runnersOut = []) {
         const currentPitcherId = this.getCurrentPitcherId();
         const newResponsiblePitcher = { first: null, second: null, third: null };
 
@@ -1139,7 +1140,7 @@ class GameManager {
         } else {
             // 槽交替チェック：交代前投手の責任走者がアウトになり打者走者が出塁した場合
             batterPitcherId = this._getSlotSubstitutionPitcher(
-                oldRunners, oldResponsiblePitcher, newRunners, runsScored, currentPitcherId
+                oldRunners, oldResponsiblePitcher, newRunners, runsScored, currentPitcherId, runnersOut
             );
         }
 
@@ -1163,7 +1164,7 @@ class GameManager {
     }
 
     // 槽交替チェック：打席結果で交代前投手の責任走者がアウト→打者がその槽を引き継ぐ
-    _getSlotSubstitutionPitcher(oldRunners, oldResponsiblePitcher, newRunners, runsScored, currentPitcherId) {
+    _getSlotSubstitutionPitcher(oldRunners, oldResponsiblePitcher, newRunners, runsScored, currentPitcherId, runnersOut = []) {
         const newValues = new Set(Object.values(newRunners).filter(v => v !== null));
         let runsToAccount = runsScored;
 
@@ -1172,7 +1173,7 @@ class GameManager {
             if (!oldRunners[base]) continue;
             if (newValues.has(oldRunners[base])) continue; // まだ塁上にいる
 
-            if (runsToAccount > 0) {
+            if (runsToAccount > 0 && !runnersOut.includes(base)) {
                 runsToAccount--; // 得点したとみなす
             } else {
                 // アウトになった走者：交代前投手の責任走者なら槽交替発生
