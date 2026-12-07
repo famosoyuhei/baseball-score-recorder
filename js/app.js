@@ -9141,6 +9141,12 @@ class BaseballApp {
 
         // 走者プレーをログに記録
         await this.recordBaserunningEvent(playType, runnerBase, runnerId);
+
+        // 3アウトチェンジ。遷移の完了を待ってから、呼び出し元がジャーナル確定と画面更新を行う
+        const isOutPlay = playType === 'steal_failure' || playType === 'pickoff_out';
+        if (isOutPlay && gameManager.currentGame.outs >= 3) {
+            await gameManager.endHalfInning();
+        }
     }
 
     processStealSuccess(runnerBase) {
@@ -9177,11 +9183,6 @@ class BaseballApp {
         gameManager.currentGame.outs++;
 
         this.showSuccess(`${runnerBase === 'first' ? '1' : runnerBase === 'second' ? '2' : '3'}塁走者が盗塁死しました`);
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            gameManager.endHalfInning();
-        }
     }
 
     processPickoffOut(runnerBase) {
@@ -9192,11 +9193,6 @@ class BaseballApp {
         gameManager.currentGame.outs++;
 
         this.showSuccess(`${runnerBase === 'first' ? '1' : runnerBase === 'second' ? '2' : '3'}塁走者が牽制死しました`);
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            gameManager.endHalfInning();
-        }
     }
 
     processBalk() {
