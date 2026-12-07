@@ -11556,52 +11556,23 @@ class BaseballApp {
 
     async processHitByPitch() {
         // 死球処理
-        const game = gameManager.currentGame;
+        const runners = gameManager.currentGame.runnersOnBase;
+        const batter = gameManager.getCurrentBatter();
 
-        // 走者を1塁進塁
-        const currentRunners = { ...game.runnersOnBase };
-        const newRunners = { first: null, second: null, third: null };
-        let runsScored = 0;
-
-        // 満塁の場合は3塁走者が得点
-        if (currentRunners.first && currentRunners.second && currentRunners.third) {
-            runsScored = 1;
-            newRunners.third = currentRunners.second;
-            newRunners.second = currentRunners.first;
-            newRunners.first = game.currentBatter;
-        }
-        // 1・2塁の場合
-        else if (currentRunners.first && currentRunners.second) {
-            newRunners.third = currentRunners.second;
-            newRunners.second = currentRunners.first;
-            newRunners.first = game.currentBatter;
-        }
-        // 1塁のみの場合
-        else if (currentRunners.first) {
-            newRunners.third = currentRunners.third;
-            newRunners.second = currentRunners.first;
-            newRunners.first = game.currentBatter;
-        }
-        // 走者なしまたは2塁・3塁のみの場合
-        else {
-            newRunners.third = currentRunners.third;
-            newRunners.second = currentRunners.second;
-            newRunners.first = game.currentBatter;
-        }
-
-        game.runnersOnBase = newRunners;
-
-        if (runsScored > 0) {
-            if (game.isTopHalf) {
-                game.awayScore += runsScored;
-            } else {
-                game.homeScore += runsScored;
+        // 自責点・責任走者は走者の値で照合して引き継ぐ。'batter' などの目印のままだと
+        // 打者走者や他の走者と区別できないため、現在の塁名にそろえる
+        ['first', 'second', 'third'].forEach(base => {
+            if ([true, 'batter', 'first', 'second', 'third'].includes(runners[base])) {
+                runners[base] = base;
             }
-        }
+        });
 
-        await gameManager.recordAtBatResult('hit_by_pitch', '死球', runsScored, 0);
+        // 得点・打順の進行は他の打席結果と同じ finalizeAtBat に任せる
+        const advancement = gameManager.calculateRunnerAdvancement('hit_by_pitch');
+        await this.finalizeAtBat('hit_by_pitch', '死球', advancement, batter);
 
-        this.updateGameDisplay();
+        this.prepareNextBatter();
+        this.clearPitchForm();
         this.showSuccess('死球で出塁しました');
     }
 
