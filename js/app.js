@@ -9655,7 +9655,10 @@ class BaseballApp {
             return;
         }
 
-        const result = this.selectedResult;
+        // 「三振 + 振り逃げあり」は三振+振り逃げとして扱う（打者の生死でアウト数が変わる）
+        const result = this.selectedResult === 'strikeout' && this.selectedDroppedThird === 'yes'
+            ? 'strikeout_passed_ball'
+            : this.selectedResult;
         const resultDetail = document.getElementById('resultDetail').value;
 
         try {
@@ -9964,6 +9967,11 @@ class BaseballApp {
     }
 
     async finalizeAtBat(result, resultDetail, advancement, batter) {
+        // 振り逃げで打者がアウトなら通常の三振として記録する（投手の投球回・自責点判定に反映するため）
+        if (result === 'strikeout_passed_ball' && advancement.batterOut) {
+            result = 'strikeout';
+        }
+
         const battingTeam = gameManager.currentGame.isTopHalf ? 'away' : 'home';
 
         // 自責点・責任走者計算のために進塁前の走者状態を保存
@@ -12412,14 +12420,14 @@ class BaseballApp {
             this.updateAtBatResultButtonsFiltered(['strikeout', 'strikeout_looking']);
         } else if (lastPitchResult === 'strikeout_swinging') {
             this.showSuccess('空振り三振です。打席結果を選択してください。');
-            this.updateAtBatResultButtonsFiltered(['strikeout', 'strikeout_swinging', 'strikeout_passed_ball']);
+            this.updateAtBatResultButtonsFiltered(this.filterDroppedThirdStrike(['strikeout', 'strikeout_swinging', 'strikeout_passed_ball']));
         } else if (lastPitchResult === 'strikeout_bunt') {
             this.showSuccess('スリーバント失敗（三振）です。打席結果を選択してください。');
             this.updateAtBatResultButtonsFiltered(['strikeout', 'strikeout_bunt']);
         } else if (lastPitchResult === 'strikeout') {
             // 後方互換性のため残す
             this.showSuccess('三振です。打席結果を選択してください。');
-            this.updateAtBatResultButtonsFiltered(['strikeout', 'strikeout_swinging', 'strikeout_looking', 'strikeout_passed_ball']);
+            this.updateAtBatResultButtonsFiltered(this.filterDroppedThirdStrike(['strikeout', 'strikeout_swinging', 'strikeout_looking', 'strikeout_passed_ball']));
         }
 
         // 打席結果選択エリアにスクロール
@@ -12427,6 +12435,13 @@ class BaseballApp {
         if (completionSection) {
             completionSection.scrollIntoView({ behavior: 'smooth' });
         }
+    }
+
+    // 無死・一死で一塁に走者がいる場合は打者アウトなので、振り逃げを選択肢から外す
+    filterDroppedThirdStrike(results) {
+        return gameManager.isDroppedThirdStrikeEligible()
+            ? results
+            : results.filter(r => r !== 'strikeout_passed_ball');
     }
 
     showFairBallResults() {
@@ -14813,7 +14828,7 @@ class BaseballApp {
                     ${isHit ? this.generateHitRunnerSelections(result, currentRunners) :
                       result === 'groundout' ? this.generateGroundoutRunnerSelections(currentRunners) :
                       (result === 'flyout' || result === 'lineout') ? this.generateTagUpRunnerSelections(currentRunners) :
-                      (result === 'strikeout_passed_ball' || (result === 'strikeout' && this.selectedDroppedThird === 'yes')) ? this.generateDroppedThirdStrikeSelections(currentRunners) :
+                      result === 'strikeout_passed_ball' ? this.generateDroppedThirdStrikeSelections(currentRunners) :
                       this.generateGenericRunnerSelections(result, currentRunners, advancement)}
                 </div>
 
@@ -15327,11 +15342,14 @@ class BaseballApp {
             }
         });
 
+        const batterSelect = modal.querySelector('#batter-result, #batter-runner-result');
+
         return {
             ...originalAdvancement,
             newRunners,
             runsScored: runs,
             outsAdded,
+            batterOut: !!batterSelect && (batterSelect.value === 'out' || batterSelect.value.endsWith('-out')),
             playDescription
         };
     }

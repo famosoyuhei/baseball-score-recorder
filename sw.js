@@ -1,4 +1,4 @@
-const CACHE_NAME = 'baseball-score-v173';
+const CACHE_NAME = 'baseball-score-v174';
 const urlsToCache = [
   './',
   './index.html',

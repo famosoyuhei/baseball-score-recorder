@@ -1402,8 +1402,10 @@ class GameManager {
     }
 
     isOutResult(result) {
+        // strikeout_passed_ball は打者が生きる場合があるため含めない（アウトは進塁内容の outsAdded で数える）
         return [
-            'strikeout', 'groundout', 'flyout', 'lineout',
+            'strikeout', 'strikeout_looking', 'strikeout_swinging', 'strikeout_bunt',
+            'groundout', 'flyout', 'lineout',
             'ground_double_play', 'fly_double_play', 'liner_double_play',
             'ground_triple_play', 'fly_triple_play', 'liner_triple_play',
             'sacrifice_bunt', 'sacrifice_fly', 'intentional_drop'
@@ -2364,6 +2366,8 @@ class GameManager {
         const newRunners = { first: null, second: null, third: null };
         let runsScored = 0;
         let batterResult = null; // 打者の到達塁
+        let batterOut = false;   // 振り逃げで打者がアウトになる場合のみ true
+        let outsAdded = 0;       // isOutResult に含まれない結果のアウト数
 
         // 打席結果別の進塁処理
         switch (atBatResult) {
@@ -2492,6 +2496,8 @@ class GameManager {
                     batterResult = 1;
                 } else {
                     batterResult = 'out';
+                    batterOut = true;
+                    outsAdded = 1;
                 }
                 break;
 
@@ -2516,6 +2522,8 @@ class GameManager {
             newRunners,
             runsScored,
             batterResult,
+            batterOut,
+            outsAdded,
             needsAdjustment: this.isComplexSituation(atBatResult, currentRunners)
         };
     }
@@ -2553,8 +2561,8 @@ class GameManager {
             return hasRunners;
         }
 
-        // 反則打球・故意落球はボールデッドで全走者ステイなので手動選択不要
-        if (atBatResult === 'illegal_batted_ball' || atBatResult === 'intentional_drop') {
+        // 反則打球・故意落球・スリーバント失敗はボールデッドで全走者ステイなので手動選択不要
+        if (['illegal_batted_ball', 'intentional_drop', 'strikeout_bunt'].includes(atBatResult)) {
             return false;
         }
 
