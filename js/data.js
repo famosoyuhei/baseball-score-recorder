@@ -394,7 +394,9 @@ class AtBat {
             gameStateBefore: this.gameStateBefore,
             fielderPlayerId: this.fielderPlayerId || null,
             foulFlyDroppedCount: this.foulFlyDroppedCount || 0,
-            midAtBatPitchChange: this.midAtBatPitchChange || null
+            midAtBatPitchChange: this.midAtBatPitchChange || null,
+            // 打席途中の第3アウトで中断した打席
+            ...(this.interrupted ? { interrupted: true } : {})
         };
     }
 
