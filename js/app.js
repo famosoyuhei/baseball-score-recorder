@@ -4137,7 +4137,7 @@ class BaseballApp {
         });
     }
 
-    showHitDirectionModal(hitType) {
+    showHitDirectionModal(hitType, onDirection = null) {
         const modal = document.createElement('div');
         modal.className = 'modal';
         modal.id = 'hitDirectionModal';
@@ -4156,7 +4156,7 @@ class BaseballApp {
         // 単打で走者がいる場合は「走者の守備妨害」を追加
         const runners = gameManager.currentGame.runnersOnBase;
         const hasRunners = runners.first || runners.second || runners.third;
-        if (hitType === 'single' && hasRunners) {
+        if (hitType === 'single' && hasRunners && !onDirection) {
             directionOptions += `<option value="runner_interference">${i18n.t('runner_interference')}</option>`;
         }
 
@@ -4191,7 +4191,13 @@ class BaseballApp {
             // 走者の守備妨害の場合は走者選択モーダルを表示
             if (direction === 'runner_interference') {
                 modal.remove();
-                this.showInterferingRunnerModal(hitType);
+                this.showHitInterferingRunnerModal(hitType);
+                return;
+            }
+
+            if (onDirection) {
+                modal.remove();
+                onDirection(direction);
                 return;
             }
 
@@ -4227,7 +4233,7 @@ class BaseballApp {
         });
     }
 
-    showInterferingRunnerModal(hitType) {
+    showHitInterferingRunnerModal(hitType) {
         const modal = document.createElement('div');
         modal.className = 'modal';
         modal.id = 'interferingRunnerModal';
@@ -5121,27 +5127,20 @@ class BaseballApp {
     }
 
     async processDoublePlayInterference(interferingRunner) {
-        // 妨害した走者をアウト
-        if (interferingRunner) {
-            gameManager.currentGame.runnersOnBase[interferingRunner] = null;
-            gameManager.currentGame.outs++;
-        }
+        const batter = gameManager.getCurrentBatter();
+        await gameManager.startAtBat(batter.name, batter.battingOrder);
 
-        // 打者走者もアウト（ダブルプレー成立）
-        gameManager.currentGame.outs++;
-
-        // 他の走者は元の塁に戻る（ボールデッド）
-        await gameManager.saveGame();
-        this.updateGameDisplay();
+        // 妨害した走者と打者走者がアウト。ボールデッドなので他の走者は元の塁のまま
+        const outs = Math.min(2, 3 - gameManager.currentGame.outs);
+        await this.finalizeAtBat('offensive_interference', i18n.t('double_play_interference'), {
+            newRunners: { ...gameManager.currentGame.runnersOnBase, [interferingRunner]: null },
+            runsScored: 0,
+            batterResult: 'out',
+            outsAdded: outs,
+            outsOnPlay: outs
+        }, batter);
 
         this.showSuccess('併殺阻止妨害：妨害した走者と打者走者がアウト');
-
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            await gameManager.endHalfInning();
-            this.updateCurrentInningDisplay();
-            this.loadInningHistory();
-        }
     }
 
     async processBatterRunnerInterference(interferenceType) {
@@ -5175,16 +5174,10 @@ class BaseballApp {
     }
 
     async processRunnerInterference(interferenceType, interferingRunner, config) {
-        // 妨害した走者をアウト
-        gameManager.currentGame.runnersOnBase[interferingRunner] = null;
-        gameManager.currentGame.outs++;
-
-        // 打者は基本的にセーフ
-        // ヒット性の打球だったかを判定
+        // 打者は基本的にセーフ。アウトと走者の移動は打席を記録するときにまとめて反映する
         if (config.allowBatterHit) {
             this.showBatterHitJudgmentModal(interferenceType, interferingRunner);
         } else {
-            // 野選扱いで1塁へ
             await this.recordInterferenceFieldersChoice(interferenceType, interferingRunner);
         }
     }
@@ -5209,10 +5202,12 @@ class BaseballApp {
 
         modal.querySelector('#judgmentHit').addEventListener('click', () => {
             modal.remove();
-            // 安打として記録、打球方向選択へ
-            this.selectedResult = 'single';
-            this.selectedInterferenceContext = { interferenceType, interferingRunner };
-            this.showHitDirectionModal('single');
+            // 打球方向を選んだら安打として記録する
+            this.showHitDirectionModal('single', async () => {
+                const batter = gameManager.getCurrentBatter();
+                await gameManager.startAtBat(batter.name, batter.battingOrder);
+                await this.recordRunnerInterference('single', i18n.t(interferenceType), interferingRunner, batter);
+            });
         });
 
         modal.querySelector('#judgmentNoHit').addEventListener('click', () => {
@@ -5225,30 +5220,27 @@ class BaseballApp {
     async recordInterferenceFieldersChoice(interferenceType, interferingRunner) {
         const batter = gameManager.getCurrentBatter();
         await gameManager.startAtBat(batter.name, batter.battingOrder);
-
-        // 打者を1塁に
-        gameManager.currentGame.runnersOnBase.first = 'batter';
-
-        await gameManager.recordAtBat({
-            result: 'fielders_choice',
-            resultDetail: `${i18n.t(interferenceType)}（${i18n.t(interferingRunner + 'Base')}走者アウト）`,
-            runs: 0,
-            rbis: 0,
-            runnersAfter: gameManager.currentGame.runnersOnBase
-        });
-
-        await gameManager.saveGame();
-        this.updateGameDisplay();
-        this.clearBatterForm();
-
+        await this.recordRunnerInterference('fielders_choice', i18n.t(interferenceType), interferingRunner, batter);
         this.showSuccess(`${i18n.t(interferenceType)}：走者アウト、打者は野選出塁`);
+    }
 
-        // 3アウトチェック
-        if (gameManager.currentGame.outs >= 3) {
-            await gameManager.endHalfInning();
-            this.updateCurrentInningDisplay();
-            this.loadInningHistory();
+    // 妨害走者はアウト、打者は一塁へ。他の走者は押し出される場合だけ進む
+    async recordRunnerInterference(result, resultDetail, interferingRunner, batter) {
+        const runners = { ...gameManager.currentGame.runnersOnBase, [interferingRunner]: null };
+        const newRunners = { first: 'batter', second: runners.second, third: runners.third };
+        if (runners.first) {
+            newRunners.second = runners.first;
+            if (runners.second) newRunners.third = runners.second;
         }
+
+        const runnerDetail = `${i18n.t('runner_interference')} (${i18n.t(interferingRunner + '_base_runner')})`;
+        await this.finalizeAtBat(result, resultDetail ? `${resultDetail} - ${runnerDetail}` : runnerDetail, {
+            newRunners,
+            runsScored: 0,
+            batterResult: 1,
+            outsAdded: 1,
+            outsOnPlay: 1
+        }, batter);
     }
 
     // ===== 走塁妨害（守備側の妨害）処理 =====
@@ -9718,54 +9710,8 @@ class BaseballApp {
             }
 
             // 走者の守備妨害処理
-            if (this.selectedInterferingRunner) {
-                // 現在の走者状態を保存（妨害処理前）
-                const currentRunners = { ...gameManager.currentGame.runnersOnBase };
-
-                // 妨害処理（妨害走者を削除してアウトカウント増加）
-                this.processRunnerInterference(this.selectedInterferingRunner);
-
-                // フォースプレイによる走者進塁を処理
-                const newRunners = { first: null, second: null, third: null };
-
-                // 妨害していない走者を適切に配置
-                // 1塁走者がいる場合は2塁に進塁（打者が1塁に行くため押し出される）
-                if (currentRunners.first && this.selectedInterferingRunner !== 'first') {
-                    newRunners.second = currentRunners.first;
-                }
-
-                // 2塁走者の処理
-                if (currentRunners.second && this.selectedInterferingRunner !== 'second') {
-                    // 1塁走者がいて3塁走者が妨害した場合は3塁へ進塁（押し出される）
-                    if (currentRunners.first && this.selectedInterferingRunner === 'third') {
-                        newRunners.third = currentRunners.second;
-                    } else {
-                        // それ以外は2塁に留まる
-                        newRunners.second = currentRunners.second;
-                    }
-                }
-
-                // 3塁走者の処理（妨害していない場合はそのまま）
-                if (currentRunners.third && this.selectedInterferingRunner !== 'third') {
-                    newRunners.third = currentRunners.third;
-                }
-
-                // 打者を一塁に配置
-                newRunners.first = 'batter';
-
-                const interferenceAdvancement = {
-                    newRunners: newRunners,
-                    runsScored: 0,
-                    batterResult: 1,
-                    needsAdjustment: false,
-                    outsAdded: 0 // アウトは既にprocessRunnerInterferenceで加算済み
-                };
-
-                // 打球方向の情報を追加
-                const directionDetail = `${i18n.t('runner_interference')} (${i18n.t(this.selectedInterferingRunner + '_base_runner')})`;
-                const finalDetail = resultDetail ? `${resultDetail} - ${directionDetail}` : directionDetail;
-
-                await this.finalizeAtBat(result, finalDetail, interferenceAdvancement, batter);
+            if (this.selectedInterferingRunner && this.selectedHitDirection === 'runner_interference') {
+                await this.recordRunnerInterference(result, resultDetail, this.selectedInterferingRunner, batter);
                 return;
             }
 
@@ -9812,22 +9758,6 @@ class BaseballApp {
         }
 
         return this.currentErrors.some(error => error.config.batterContinues);
-    }
-
-    processRunnerInterference(interferingRunner) {
-        // 妨害した走者を塁から削除
-        if (interferingRunner === 'first') {
-            gameManager.currentGame.runnersOnBase.first = null;
-        } else if (interferingRunner === 'second') {
-            gameManager.currentGame.runnersOnBase.second = null;
-        } else if (interferingRunner === 'third') {
-            gameManager.currentGame.runnersOnBase.third = null;
-        }
-
-        // アウトカウントを増やす
-        gameManager.currentGame.outs += 1;
-
-        console.log(`Runner interference: ${interferingRunner} runner is out. Outs: ${gameManager.currentGame.outs}`);
     }
 
     async processErrors() {
@@ -10017,7 +9947,7 @@ class BaseballApp {
             advancement.runsScored,
             advancement.runsScored,
             earnedRunsScored,
-            { outsAlreadyApplied: outsAppliedByAdvancement }
+            { outsAlreadyApplied: outsAppliedByAdvancement, outsOnPlay: advancement.outsOnPlay }
         );
 
         // リアルタイムUI: プレー履歴に追加

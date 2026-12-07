@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node scripts/serve-static.mjs",
     "build": "node scripts/build.js",
+    "test:runner-interference": "node scripts/runner-interference-regression.mjs",
     "test:ai-matrix": "node scripts/ai-employee-mode-matrix.mjs"
   },
   "devDependencies": {

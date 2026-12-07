@@ -394,7 +394,8 @@ class AtBat {
             gameStateBefore: this.gameStateBefore,
             fielderPlayerId: this.fielderPlayerId || null,
             foulFlyDroppedCount: this.foulFlyDroppedCount || 0,
-            midAtBatPitchChange: this.midAtBatPitchChange || null
+            midAtBatPitchChange: this.midAtBatPitchChange || null,
+            outsOnPlay: this.outsOnPlay || null
         };
     }
 
