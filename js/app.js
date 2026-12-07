@@ -9975,19 +9975,38 @@ class BaseballApp {
         // 打者が自責点対象かを判定
         const batterIsEarned = gameManager.isBatterEarned(result);
 
+        // 走者調整画面の結果は走者を「元の塁」で表すので、進塁前の走者も同じ表し方にそろえて照合する
+        let runnersBefore = oldRunners;
+        let runnersAfter = advancement.newRunners;
+        if (advancement.newRunnersBySourceBase) {
+            runnersBefore = {};
+            runnersAfter = {};
+            ['first', 'second', 'third'].forEach(base => {
+                runnersBefore[base] = oldRunners[base] ? base : null;
+                const source = advancement.newRunners[base];
+                const runner = oldRunners[source];
+                // 代走などの名前を持つ走者はそのまま引き継ぐ
+                const isNamed = typeof runner === 'object' ||
+                    (typeof runner === 'string' && !['batter', 'first', 'second', 'third'].includes(runner));
+                runnersAfter[base] = runner && isNamed ? runner : source;
+            });
+        }
+
         // 自責点計算
         const { earnedRunsScored, newEarnedStatus } = gameManager.calculateEarnedAdvancement(
-            oldRunners, oldEarnedStatus, advancement.newRunners, advancement.runsScored, batterIsEarned
+            runnersBefore, oldEarnedStatus, advancement.newRunners, advancement.runsScored, batterIsEarned,
+            advancement.runnersOut
         );
 
         // 責任走者担当投手を計算
         const midAtBatChange = gameManager.currentAtBat?.midAtBatPitchChange || null;
         const newResponsiblePitcher = gameManager.calculateResponsiblePitcherAdvancement(
-            oldRunners, oldResponsiblePitcher, advancement.newRunners, advancement.runsScored, result, midAtBatChange
+            runnersBefore, oldResponsiblePitcher, advancement.newRunners, advancement.runsScored, result, midAtBatChange,
+            advancement.runnersOut
         );
 
         // 走者進塁を適用（自責点ステータス・責任投手も同時に更新）
-        gameManager.currentGame.runnersOnBase = advancement.newRunners;
+        gameManager.currentGame.runnersOnBase = runnersAfter;
         gameManager.currentGame.runnersEarnedStatus = newEarnedStatus;
         gameManager.currentGame.runnersResponsiblePitcher = newResponsiblePitcher;
 
@@ -10766,7 +10785,9 @@ class BaseballApp {
         // 追加プレーで変更されたゲーム状態を反映してfinalizeAtBat
         const updatedAdvancement = {
             ...advancement,
-            newRunners: { ...gameManager.currentGame.runnersOnBase }
+            newRunners: { ...gameManager.currentGame.runnersOnBase },
+            newRunnersBySourceBase: false,
+            runnersOut: [] // 追加プレー後の塁は調整画面の「元の塁」と対応しない
         };
 
         await this.finalizeAtBat(result, resultDetail, updatedAdvancement, batter);
@@ -15252,24 +15273,18 @@ class BaseballApp {
                 const result = select.value;
 
                 // 得点
-                if (result === 'home' || result.includes('home')) {
+                // 'home-out' などの本塁でのアウトは含めない
+                if (result === 'home') {
                     runs++;
-                    if (result === 'home-out') outsAdded++;
                 }
                 // アウトのみ（得点せず）
                 else if (result === 'out' || result.endsWith('-out')) {
                     outsAdded++;
                 }
-                // 塁への到達（stay, 1B, 2B, 3B）
-                else if (result !== 'stay') {
-                    const runnerValue = runnerId === 'batter' ? 'batter' : runnerId;
-                    if (result === '1B' || result === 'first') {
-                        newRunners.first = runnerValue;
-                    } else if (result === '2B' || result === 'second') {
-                        newRunners.second = runnerValue;
-                    } else if (result === '3B' || result === 'third') {
-                        newRunners.third = runnerValue;
-                    }
+                // 塁上に残る（残留・帰塁・進塁）
+                else {
+                    const destination = this.getRunnerDestination(runnerId, result);
+                    if (destination) newRunners[destination] = runnerId;
                 }
             }
         });
@@ -15282,6 +15297,14 @@ class BaseballApp {
         if (outsEl) {
             outsEl.textContent = `アウト: +${outsAdded}`;
         }
+    }
+
+    // 走者調整の選択値から、走者がいる塁を返す
+    getRunnerDestination(runnerId, value) {
+        // 残留（stay）と帰塁（return）は元の塁のまま
+        if (value === 'stay' || value === 'return') return runnerId;
+        const bases = { '1B': 'first', first: 'first', '2B': 'second', second: 'second', '3B': 'third', third: 'third' };
+        return bases[value] || null;
     }
 
     getCustomAdvancement(modal, originalAdvancement) {
@@ -15305,31 +15328,34 @@ class BaseballApp {
                 const result = select.value;
 
                 // 得点
-                if (result === 'home' || result.includes('home')) {
+                // 'home-out' などの本塁でのアウトは含めない
+                if (result === 'home') {
                     runs++;
-                    if (result === 'home-out') outsAdded++;
                 }
                 // アウトのみ（得点せず）
                 else if (result === 'out' || result.endsWith('-out')) {
                     outsAdded++;
                 }
-                // 塁への到達（stay, 1B, 2B, 3B）
-                else if (result !== 'stay') {
-                    const runnerValue = runnerId === 'batter' ? 'batter' : runnerId;
-                    if (result === '1B' || result === 'first') {
-                        newRunners.first = runnerValue;
-                    } else if (result === '2B' || result === 'second') {
-                        newRunners.second = runnerValue;
-                    } else if (result === '3B' || result === 'third') {
-                        newRunners.third = runnerValue;
-                    }
+                // 塁上に残る（残留・帰塁・進塁）
+                else {
+                    const destination = this.getRunnerDestination(runnerId, result);
+                    if (destination) newRunners[destination] = runnerId;
                 }
             }
+        });
+
+        // 塁上でアウトになった走者の元の塁。自責点・責任投手の計算で生還した走者と区別する
+        const runnersOut = ['first', 'second', 'third'].filter(base => {
+            const value = modal.querySelector(`#${base}-runner-result`)?.value || '';
+            return value === 'out' || value.endsWith('-out');
         });
 
         return {
             ...originalAdvancement,
             newRunners,
+            // newRunners の値は走者そのものではなく「元の塁」（打者は 'batter'）
+            newRunnersBySourceBase: true,
+            runnersOut,
             runsScored: runs,
             outsAdded,
             playDescription

@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node scripts/serve-static.mjs",
     "build": "node scripts/build.js",
-    "test:ai-matrix": "node scripts/ai-employee-mode-matrix.mjs"
+    "test:ai-matrix": "node scripts/ai-employee-mode-matrix.mjs",
+    "test:runner-adjustment": "node scripts/runner-adjustment-regression.mjs"
   },
   "devDependencies": {
     "clean-css": "^5.3.3",
