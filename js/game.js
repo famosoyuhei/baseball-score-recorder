@@ -1423,6 +1423,30 @@ class GameManager {
         return ['single', 'double', 'triple', 'homerun'].includes(result);
     }
 
+    // この試合の打席記録から、指定した打者の成績を集計する
+    getBatterTotals(atBats, batter) {
+        const totals = { atBats: 0, hits: 0, rbis: 0, walks: 0, hitByPitch: 0, sacrificeFlies: 0 };
+        // 打席の playerId には選手ID・選手名・打順番号のいずれかが入っている。
+        // 打順番号のままの打席は名前を後から登録した本人とみなす（代打は前の打者の分を引き継がない）
+        const isOwnPlaceholder = (value) => batter.position !== '打' && typeof value === 'string' &&
+            Number(value.match(/^(\d+)(番|º|°)?$/)?.[1]) === batter.battingOrder;
+        const notAtBat = ['walk', 'intentional_walk', 'hit_by_pitch', 'sacrifice_bunt', 'sacrifice_fly', 'catcher_interference'];
+
+        atBats.filter(atBat => atBat.result &&
+            atBat.team === batter.team &&
+            atBat.battingOrder === batter.battingOrder &&
+            (atBat.playerId === batter.id || atBat.playerId === batter.name || isOwnPlaceholder(atBat.playerId))
+        ).forEach(atBat => {
+            if (!notAtBat.includes(atBat.result)) totals.atBats++;
+            if (this.isHitResult(atBat.result)) totals.hits++;
+            if (atBat.result === 'walk' || atBat.result === 'intentional_walk') totals.walks++;
+            if (atBat.result === 'hit_by_pitch') totals.hitByPitch++;
+            if (atBat.result === 'sacrifice_fly') totals.sacrificeFlies++;
+            totals.rbis += atBat.rbis || 0;
+        });
+        return totals;
+    }
+
     // 犠打が可能かどうかを判定
     isSacrificeBuntEligible() {
         const game = this.currentGame;

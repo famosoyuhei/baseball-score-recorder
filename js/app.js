@@ -9231,6 +9231,8 @@ class BaseballApp {
 
         if (ballCountEl) ballCountEl.textContent = balls;
         if (strikeCountEl) strikeCountEl.textContent = strikes;
+        // 打席終了時のカウントリセットは updateGameDisplay の後なので、丸もここで合わせる
+        realtimeUI.updateCountDots(balls, strikes, gameManager.currentGame.outs);
     }
 
     updateAtBatResultButtons() {
@@ -11007,12 +11009,6 @@ class BaseballApp {
 
                     // 履歴モーダルも更新
                     await this.loadAtBatHistory();
-
-                    // リアルタイムUIも更新
-                    if (window.realtimeUI) {
-                        const summary = gameManager.getGameSummary();
-                        realtimeUI.updateCountDots(summary.balls, summary.strikes, summary.outs);
-                    }
 
                 } catch (error) {
                     console.error('訂正エラー:', error);
@@ -13147,9 +13143,8 @@ class BaseballApp {
         document.getElementById('strikes').textContent = summary.strikes;
 
         // リアルタイムUI更新: カウントドット表示
-        if (window.realtimeUI) {
-            realtimeUI.updateCountDots(summary.balls, summary.strikes, summary.outs);
-        }
+        // realtimeUI は const 宣言のため window.realtimeUI では参照できない
+        realtimeUI.updateCountDots(summary.balls, summary.strikes, summary.outs);
 
         // 走者状況と現在打者表示
         this.updateRunnersStatusDisplay();
@@ -13390,14 +13385,7 @@ class BaseballApp {
         }
 
         // リアルタイムUI: 打者成績更新
-        if (window.realtimeUI && batter) {
-            // 完全な選手データを取得
-            const team = gameManager.currentGame.isTopHalf ? 'away' : 'home';
-            const fullBatter = gameManager.currentGame.players[team].find(p => p.battingOrder === batter.battingOrder);
-            if (fullBatter) {
-                realtimeUI.updateBatterStats(fullBatter, true);
-            }
-        }
+        this.updateBatterStatsCard(batter).catch(error => console.error('打者カード更新エラー:', error));
 
         // リアルタイムUI: 投手情報更新（球ごと記録時のみ）
         if (window.realtimeUI && gameManager.currentGame.recordingLevel === 'pitch') {
@@ -13410,6 +13398,18 @@ class BaseballApp {
                 realtimeUI.updatePitcherStats(pitcher, pitchCount, false);
             }
         }
+    }
+
+    // 選手の stats は打席と結び付いていないため、カードは記録済みの打席から集計する
+    async updateBatterStatsCard(batter) {
+        if (!batter) return;
+        const request = this._batterCardRequest = (this._batterCardRequest || 0) + 1;
+        const game = gameManager.currentGame;
+        const atBats = await gameManager.getAllAtBats();
+        // 読み込み中に打者や試合が変わった場合は、後の呼び出しに任せる
+        if (request !== this._batterCardRequest || game !== gameManager.currentGame) return;
+
+        realtimeUI.updateBatterStats({ ...batter, stats: gameManager.getBatterTotals(atBats, batter) }, true);
     }
 
     updateBaseDisplay(baseName, runnerName) {

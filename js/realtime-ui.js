@@ -243,7 +243,14 @@ class RealtimeUI {
         // 打者名
         const nameEl = document.getElementById('currentBatterName');
         if (nameEl) {
-            nameEl.textContent = batter.name || `${batter.battingOrder}番`;
+            // 未登録の選手は名前が打順番号のままなので「打者」と表示する（番号は左に出ている）
+            if (batter.name && !/^\d+(番|º|°)?$/.test(batter.name)) {
+                nameEl.removeAttribute('data-i18n'); // 翻訳の再適用で名前が消えないようにする
+                nameEl.textContent = batter.name;
+            } else {
+                nameEl.setAttribute('data-i18n', 'batter');
+                nameEl.textContent = i18n.t('batter');
+            }
         }
 
         // 守備位置
@@ -308,22 +315,20 @@ class RealtimeUI {
         const walks = stats.walks || 0;
         const hitByPitch = stats.hitByPitch || 0;
         const rbis = stats.rbis || 0;
+        const sacrificeFlies = stats.sacrificeFlies || 0;
+
+        const formatRate = (value) => value >= 1
+            ? '1.000'
+            : '.' + Math.floor(value * 1000).toString().padStart(3, '0');
 
         // 打率計算
-        let battingAvg = '.---';
-        if (atBats > 0) {
-            const avg = hits / atBats;
-            battingAvg = '.' + Math.floor(avg * 1000).toString().padStart(3, '0');
-        }
+        const battingAvg = atBats > 0 ? formatRate(hits / atBats) : '.---';
 
-        // 出塁率計算
-        let onBaseAvg = '.---';
-        const plateAppearances = atBats + walks + hitByPitch;
-        if (plateAppearances > 0) {
-            const onBase = hits + walks + hitByPitch;
-            const obp = onBase / plateAppearances;
-            onBaseAvg = '.' + Math.floor(obp * 1000).toString().padStart(3, '0');
-        }
+        // 出塁率計算（分母に犠飛を含める）
+        const plateAppearances = atBats + walks + hitByPitch + sacrificeFlies;
+        const onBaseAvg = plateAppearances > 0
+            ? formatRate((hits + walks + hitByPitch) / plateAppearances)
+            : '.---';
 
         return {
             atBats,
