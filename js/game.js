@@ -761,13 +761,14 @@ class GameManager {
             strikes: this.currentGame.strikes
         };
         this.currentAtBat.endTime = new Date().toISOString();
+        if (options.outsOnPlay) this.currentAtBat.outsOnPlay = options.outsOnPlay;
         this.currentAtBat.runnersAfterPlay = { ...this.currentGame.runnersOnBase };
 
         await storage.saveAtBat(this.currentAtBat.toJSON());
 
         this.updateInningStats(result, runs, earnedRuns !== null ? earnedRuns : runs);
         this.updatePlayerStats(this.currentAtBat.playerId, result, runs, rbis);
-        this.updatePitcherStats(result);
+        this.updatePitcherStats(result, options.outsOnPlay);
 
         if (this.isOutResult(result) && !options.outsAlreadyApplied) {
             // アウトカウント増加
@@ -1262,14 +1263,16 @@ class GameManager {
         }
     }
 
-    updatePitcherStats(result) {
+    updatePitcherStats(result, outsOnPlay) {
         // 守備側チームの投手統計を更新
         const pitchingTeam = this.currentGame.isTopHalf ? 'home' : 'away';
         const pitcher = this.currentGame.players[pitchingTeam].find(p => p.position === 'P' && p.isActive);
 
         if (pitcher) {
             // アウトカウント増加時にイニング数を更新
-            if (this.isOutResult(result)) {
+            if (outsOnPlay) {
+                pitcher.stats.inningsPitched += outsOnPlay;
+            } else if (this.isOutResult(result)) {
                 if (result.includes('double_play')) {
                     pitcher.stats.inningsPitched += 2;
                 } else if (result.includes('triple_play')) {
@@ -1374,7 +1377,9 @@ class GameManager {
         const result = atBat.result;
 
         // 投球アウト → イニング数に加算
-        if (this.isOutResult(result)) {
+        if (atBat.outsOnPlay) {
+            pitcher.stats.inningsPitched += atBat.outsOnPlay;
+        } else if (this.isOutResult(result)) {
             if (result.includes('double_play')) {
                 pitcher.stats.inningsPitched += 2;
             } else if (result.includes('triple_play')) {

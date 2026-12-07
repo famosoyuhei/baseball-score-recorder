@@ -11,7 +11,8 @@
     "test:strikeout-outs": "node scripts/strikeout-outs-regression.mjs",
     "test:runner-adjustment": "node scripts/runner-adjustment-regression.mjs",
     "test:batter-outs": "node scripts/batter-outs-regression.mjs",
-    "test:hbp": "node scripts/hit-by-pitch-regression.mjs"
+    "test:hbp": "node scripts/hit-by-pitch-regression.mjs",
+    "test:runner-interference": "node scripts/runner-interference-regression.mjs"
   },
   "devDependencies": {
     "clean-css": "^5.3.3",
