@@ -3350,21 +3350,30 @@ class BaseballApp {
     async executeFieldingPlayerChange(modal, fieldingTeam) {
         const game = gameManager.currentGame;
         const players = game.players[fieldingTeam];
-
-        const checkboxes = modal.querySelectorAll('.change-checkbox:checked');
-        for (const checkbox of checkboxes) {
+        const changes = [...modal.querySelectorAll('.change-checkbox:checked')].map(checkbox => {
             const playerId = checkbox.dataset.playerId;
-            const newNameInput = modal.querySelector(`.new-player-name[data-player-id="${playerId}"]`);
-            const newName = newNameInput.value.trim();
+            const newName = modal.querySelector(`.new-player-name[data-player-id="${playerId}"]`).value.trim();
+            if (!newName) throw new Error(i18n.t('playerNameRequired'));
+            const player = players.find(p => String(p.id) === playerId && p.isActive && !p.isBench);
+            if (!player) throw new Error(i18n.t('fieldingReplacementFailed'));
+            return { player, newName };
+        });
 
-            if (!newName) {
-                throw new Error('新しい選手名を入力してください');
+        for (const { player, newName } of changes) {
+            const replacement = new Player(newName, fieldingTeam, player.position, player.battingOrder);
+            replacement.enteredGameAt = new Date().toISOString();
+            replacement.id = await storage.savePlayer(replacement.toJSON());
+            if (replacement.id == null || replacement.id === player.id) {
+                throw new Error(i18n.t('fieldingReplacementFailed'));
             }
-
-            const player = players.find(p => p.id === playerId);
-            if (player) {
-                player.name = newName;
-                await storage.savePlayer(player.toJSON());
+            player.isActive = false;
+            player.substitutedBy = replacement.id;
+            player.substitutedAt = replacement.enteredGameAt;
+            players.push(replacement);
+            if (replacement.position === 'P') {
+                game.currentPitcher = { name: replacement.name, playerId: replacement.id, position: 'P' };
+                gameManager.notifyPitcherChange(replacement.id);
+                await this.handleMidAtBatPitcherChange(player.id);
             }
         }
     }
