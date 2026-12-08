@@ -208,6 +208,7 @@ class Player {
             homeruns: 0,
             sacrificeBunts: 0,
             sacrificeFlies: 0,
+            sacrifices: 0,
             hitByPitch: 0,
             doublePlaysBatted: 0,  // 打者として記録された併殺打数（GIDP）
             triplePlaysBatted: 0,  // 打者として記録された三重殺数
@@ -221,6 +222,7 @@ class Player {
             strikeoutsPitched: 0,     // 奪三振
             walksAllowed: 0,          // 与四球
             hitByPitchAllowed: 0,     // 与死球
+            hitsAllowed: 0,           // 被安打
             runsAllowed: 0,           // 失点
             earnedRuns: 0             // 自責点
         };
