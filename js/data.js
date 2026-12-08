@@ -34,6 +34,7 @@ class Game {
         };
         // 塁上の各走者が自責点対象か（false = 非自責、true = 自責）
         this.runnersEarnedStatus = { first: true, second: true, third: true };
+        this.runnersResponsiblePitcher = { first: null, second: null, third: null };
         this.currentBatter = null;
         this.currentPitcher = null;
         this.batterContinuesNextInning = false; // 打席継続中にイニングが終了した場合true
@@ -134,6 +135,8 @@ class Game {
             balls: this.balls,
             strikes: this.strikes,
             runnersOnBase: this.runnersOnBase,
+            runnersEarnedStatus: this.runnersEarnedStatus,
+            runnersResponsiblePitcher: this.runnersResponsiblePitcher,
             currentBatter: this.currentBatter,
             currentPitcher: this.currentPitcher,
             innings: this.innings,

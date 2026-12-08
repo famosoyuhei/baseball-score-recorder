@@ -2612,6 +2612,8 @@ class GameManager {
             newRunners,
             runsScored,
             batterResult,
+            // Distinguish this batter from legacy runners also stored as 'batter'.
+            batterRunnerBase: typeof batterResult === 'number' ? this.getBaseName(batterResult) : null,
             batterOut,
             outsAdded,
             needsAdjustment: this.isComplexSituation(atBatResult, currentRunners)

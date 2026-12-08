@@ -3828,6 +3828,7 @@ class BaseballApp {
 
                 <div class="batter-controls">
                     <button id="recordAtBat" class="primary-btn" data-i18n="recordButton">記録</button>
+                    <button id="undoLastRunnerPlayBtn" class="undo-btn" data-i18n="undoLastRunnerPlay" disabled>${i18n.t('undoLastRunnerPlay')}</button>
                     <button id="undoLastAtBatBtn" class="undo-btn" data-i18n="undoLastAtBat">前打席に戻す</button>
                     <button id="correctLastAtBat" class="secondary-btn" data-i18n="correctPreviousAtBat">前打席修正</button>
                 </div>
@@ -3856,6 +3857,7 @@ class BaseballApp {
     }
 
     setupBatterEventListeners() {
+        document.getElementById('undoLastRunnerPlayBtn').addEventListener('click', () => this.undoLastRunnerPlay());
         document.getElementById('recordAtBat').addEventListener('click', () => {
             this.recordAtBatData();
         });
@@ -4045,7 +4047,7 @@ class BaseballApp {
 
                     // 各プレイタイプに応じた処理
                     if (key === 'balk') {
-                        this.processBalk();
+                        this.processBatterBalk();
                     } else if (key === 'steal') {
                         this.showStealModal();
                     } else if (key === 'pickoff') {
@@ -4483,7 +4485,44 @@ class BaseballApp {
         });
     }
 
+    updateRunnerUndoButton() {
+        const button = document.getElementById('undoLastRunnerPlayBtn');
+        if (button) button.disabled = gameManager.journalTopLabelType() !== 'baserunning';
+    }
+
+    async withRunnerPlayJournal(detail, action) {
+        const token = await gameManager.journalBegin({ type: 'baserunning', detail });
+        try {
+            const value = await action();
+            await gameManager.journalCommit(token);
+            this.updateRunnerUndoButton();
+            return value;
+        } catch (error) {
+            gameManager.journalAbort(token);
+            throw error;
+        }
+    }
+
+    async processBatterBalk() {
+        return this.withRunnerPlayJournal('balk', async () => {
+            this.processBalk();
+            await gameManager.saveGame();
+            this.updateGameDisplay();
+        });
+    }
+
+    async undoLastRunnerPlay() {
+        // Only the latest journal entry may be undone; never cross an at-bat boundary.
+        if (gameManager.currentGame?.recordingLevel !== 'batter' ||
+            gameManager.journalTopLabelType() !== 'baserunning') return;
+        if (!await gameManager.journalUndo()) return;
+        this.updateGameDisplay();
+        this.updateCurrentInningDisplay();
+        await this.loadAtBatHistory();
+    }
+
     updateRunnerPlaySection() {
+        this.updateRunnerUndoButton();
         const section = document.getElementById('runnerPlaySection');
         if (!section || !gameManager.currentGame) return;
 
@@ -4673,7 +4712,9 @@ class BaseballApp {
         // 履歴ジャーナル: 直接代入を含む一式を複合操作として捕捉する
         const journalToken = await gameManager.journalBegin({ type: 'baserunning', detail: result });
         try {
-            return await this._executeRunnerPlayImpl(playKey, runner, result, journalToken);
+            const value = await this._executeRunnerPlayImpl(playKey, runner, result, journalToken);
+            this.updateRunnerUndoButton();
+            return value;
         } catch (error) {
             gameManager.journalAbort(journalToken);
             throw error;
@@ -4750,7 +4791,9 @@ class BaseballApp {
         // 履歴ジャーナル: 直接代入を含む一式を複合操作として捕捉する
         const journalToken = await gameManager.journalBegin({ type: 'baserunning', detail: playKey });
         try {
-            return await this._executeRunnerPlayWithAdvancementImpl(playKey, newOuts, newRunners, runs, journalToken);
+            const value = await this._executeRunnerPlayWithAdvancementImpl(playKey, newOuts, newRunners, runs, journalToken);
+            this.updateRunnerUndoButton();
+            return value;
         } catch (error) {
             gameManager.journalAbort(journalToken);
             throw error;
@@ -5911,20 +5954,7 @@ class BaseballApp {
             this.showStealErrorModal(fromBase, runner, normalBase);
 
         } else {
-            // 盗塁失敗（盗塁死）
-            game.runnersOnBase[fromBase] = null;
-            game.outs++;
-
-            await gameManager.saveGame();
-            this.updateGameDisplay();
-            this.showSuccess(`盗塁死：${this.getBaseLabel(fromBase)}走者アウト（${game.outs}アウト）`);
-
-            // 3アウトチェック
-            if (game.outs >= 3) {
-                await gameManager.endHalfInning();
-                this.updateCurrentInningDisplay();
-                this.loadInningHistory();
-            }
+            await this.executeRunnerPlay('steal', fromBase, 'steal_failure');
         }
     }
 
@@ -6060,6 +6090,15 @@ class BaseballApp {
     }
 
     async completeStealSuccess(fromBase, runner, normalBase, hasError, errorPosition, finalBase) {
+        if (!hasError) {
+            await this.executeRunnerPlay('steal', fromBase, 'steal_success');
+            return;
+        }
+        return this.withRunnerPlayJournal('steal_success', () =>
+            this._completeStealSuccessImpl(fromBase, runner, normalBase, hasError, errorPosition, finalBase));
+    }
+
+    async _completeStealSuccessImpl(fromBase, runner, normalBase, hasError, errorPosition, finalBase) {
         const game = gameManager.currentGame;
         let runs = 0;
 
@@ -6215,20 +6254,7 @@ class BaseballApp {
             this.showPickoffSafeErrorModal(base, runner);
 
         } else {
-            // 牽制死
-            game.runnersOnBase[base] = null;
-            game.outs++;
-
-            await gameManager.saveGame();
-            this.updateGameDisplay();
-            this.showSuccess(`牽制死：${this.getBaseLabel(base)}走者アウト（${game.outs}アウト）`);
-
-            // 3アウトチェック
-            if (game.outs >= 3) {
-                await gameManager.endHalfInning();
-                this.updateCurrentInningDisplay();
-                this.loadInningHistory();
-            }
+            await this.executeRunnerPlay('pickoff', base, 'pickoff_out');
         }
     }
 
@@ -6257,9 +6283,7 @@ class BaseballApp {
         // エラーなしボタン
         document.getElementById('noPickoffErrorBtn').addEventListener('click', async () => {
             modal.remove();
-            await gameManager.saveGame();
-            this.updateGameDisplay();
-            this.showSuccess(`牽制セーフ：${this.getBaseLabel(base)}走者`);
+            await this.executeRunnerPlay('pickoff', base, 'pickoff_safe');
         });
 
         // エラーありボタン
@@ -6360,6 +6384,10 @@ class BaseballApp {
     }
 
     async completePickoffSafeWithError(fromBase, runner, errorPosition, finalBase) {
+        return this.withRunnerPlayJournal('pickoff_safe', () => this._completePickoffSafeWithErrorImpl(fromBase, runner, errorPosition, finalBase));
+    }
+
+    async _completePickoffSafeWithErrorImpl(fromBase, runner, errorPosition, finalBase) {
         const game = gameManager.currentGame;
         let runs = 0;
         let earnedRuns = 0;
@@ -6530,6 +6558,10 @@ class BaseballApp {
     }
 
     async processWildPitch(advancements) {
+        return this.withRunnerPlayJournal('wild_pitch', () => this._processWildPitchImpl(advancements));
+    }
+
+    async _processWildPitchImpl(advancements) {
         const game = gameManager.currentGame;
         let runs = 0;
         let earnedRuns = 0;
@@ -6742,6 +6774,10 @@ class BaseballApp {
     }
 
     async processPassedBall(advancements) {
+        return this.withRunnerPlayJournal('passed_ball', () => this._processPassedBallImpl(advancements));
+    }
+
+    async _processPassedBallImpl(advancements) {
         const game = gameManager.currentGame;
         let runs = 0;
         const messages = [];
@@ -6992,6 +7028,10 @@ class BaseballApp {
     }
 
     async processPickoffError(position, advancements) {
+        return this.withRunnerPlayJournal('pickoff_error', () => this._processPickoffErrorImpl(position, advancements));
+    }
+
+    async _processPickoffErrorImpl(position, advancements) {
         const game = gameManager.currentGame;
         let runs = 0;
         let earnedRuns = 0;
@@ -7097,7 +7137,11 @@ class BaseballApp {
             return;
         }
 
-        const modal = document.getElementById('modal');
+        const modal = document.createElement('div');
+        modal.id = 'regularErrorModal';
+        modal.className = 'modal';
+        modal.innerHTML = '<div class="modal-content"></div>';
+        document.body.appendChild(modal);
         const modalContent = modal.querySelector('.modal-content');
 
         // 守備位置選択
@@ -7109,7 +7153,7 @@ class BaseballApp {
             <div class="position-buttons">
                 ${Object.keys(positions).map(key => `
                     <button class="position-btn" data-position="${key}">
-                        ${i18n.t(positions[key].label)}
+                        ${i18n.t('pos_' + key)}
                     </button>
                 `).join('')}
             </div>
@@ -7133,14 +7177,14 @@ class BaseballApp {
 
         // キャンセルボタン
         document.getElementById('cancelRegularErrorBtn').addEventListener('click', () => {
-            modal.style.display = 'none';
+            modal.remove();
         });
     }
 
     showErrorAdvancementModal(errorType, position) {
         const game = gameManager.currentGame;
         const errorConfig = BASEBALL_CONFIG.ERROR_TYPES[errorType];
-        const modal = document.getElementById('modal');
+        const modal = document.getElementById('regularErrorModal');
         const modalContent = modal.querySelector('.modal-content');
 
         // 打者の進塁先選択
@@ -7148,13 +7192,13 @@ class BaseballApp {
             <div class="runner-advancement-group">
                 <span class="runner-label">打者の進塁先:</span>
                 <button class="advancement-btn" data-from="batter" data-to="first">
-                    ${i18n.t('first_base')}
+                    ${i18n.t('firstBase')}
                 </button>
                 <button class="advancement-btn" data-from="batter" data-to="second">
-                    ${i18n.t('second_base')}
+                    ${i18n.t('secondBase')}
                 </button>
                 <button class="advancement-btn" data-from="batter" data-to="third">
-                    ${i18n.t('third_base')}
+                    ${i18n.t('thirdBase')}
                 </button>
                 <button class="advancement-btn" data-from="batter" data-to="out">
                     アウト
@@ -7167,7 +7211,7 @@ class BaseballApp {
         if (game.runnersOnBase.third) {
             runnersHTML.push(`
                 <div class="runner-advancement-group">
-                    <span class="runner-label">${i18n.t('third_base')}走者:</span>
+                    <span class="runner-label">${i18n.t('thirdBase')}走者:</span>
                     <button class="advancement-btn" data-from="third" data-to="home">
                         ${i18n.t('home')}
                     </button>
@@ -7183,9 +7227,9 @@ class BaseballApp {
         if (game.runnersOnBase.second) {
             runnersHTML.push(`
                 <div class="runner-advancement-group">
-                    <span class="runner-label">${i18n.t('second_base')}走者:</span>
+                    <span class="runner-label">${i18n.t('secondBase')}走者:</span>
                     <button class="advancement-btn" data-from="second" data-to="third">
-                        ${i18n.t('third_base')}
+                        ${i18n.t('thirdBase')}
                     </button>
                     <button class="advancement-btn" data-from="second" data-to="home">
                         ${i18n.t('home')}
@@ -7202,12 +7246,12 @@ class BaseballApp {
         if (game.runnersOnBase.first) {
             runnersHTML.push(`
                 <div class="runner-advancement-group">
-                    <span class="runner-label">${i18n.t('first_base')}走者:</span>
+                    <span class="runner-label">${i18n.t('firstBase')}走者:</span>
                     <button class="advancement-btn" data-from="first" data-to="second">
-                        ${i18n.t('second_base')}
+                        ${i18n.t('secondBase')}
                     </button>
                     <button class="advancement-btn" data-from="first" data-to="third">
-                        ${i18n.t('third_base')}
+                        ${i18n.t('thirdBase')}
                     </button>
                     <button class="advancement-btn" data-from="first" data-to="home">
                         ${i18n.t('home')}
@@ -7258,7 +7302,7 @@ class BaseballApp {
 
         // キャンセルボタン
         document.getElementById('cancelErrorAdvancementBtn').addEventListener('click', () => {
-            modal.style.display = 'none';
+            modal.remove();
         });
 
         // 確定ボタン
@@ -7281,161 +7325,37 @@ class BaseballApp {
                 return;
             }
 
-            modal.style.display = 'none';
+            modal.remove();
             await this.processRegularError(errorType, position, advancements);
         });
     }
 
     async processRegularError(errorType, position, advancements) {
-        const game = gameManager.currentGame;
-        const atBat = game.currentAtBat;
-
-        if (!atBat) {
-            this.showError('打席情報がありません');
-            return;
+        const batter = gameManager.getCurrentBatter();
+        // Use the same start/complete boundary as other at-bat results.
+        if (!gameManager.currentAtBat) {
+            await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
         }
-
-        // 打席結果を記録
-        atBat.result = errorType;
-        atBat.resultDetail = i18n.t(BASEBALL_CONFIG.ERROR_TYPES[errorType].label);
-        atBat.errorPosition = position;
-
-        // 走者状況を保存
-        atBat.runnersBeforePlay = {
-            first: game.runnersOnBase.first ? {...game.runnersOnBase.first} : null,
-            second: game.runnersOnBase.second ? {...game.runnersOnBase.second} : null,
-            third: game.runnersOnBase.third ? {...game.runnersOnBase.third} : null
-        };
-
-        let runs = 0;
-        let outs = 0;
-        const messages = [];
-
-        // 3塁走者から処理
-        if (advancements.third) {
-            if (advancements.third === 'home') {
-                runs++;
-                if (game.isTopHalf) {
-                    game.awayScore++;
-                } else {
-                    game.homeScore++;
-                }
-                game.runnersOnBase.third = null;
-                messages.push('3塁走者ホーム');
-            } else if (advancements.third === 'out') {
-                game.runnersOnBase.third = null;
-                game.outs++;
-                outs++;
-                messages.push('3塁走者アウト');
+        const newRunners = { first: null, second: null, third: null };
+        const runnersOut = [];
+        let runsScored = 0;
+        let outsAdded = 0;
+        for (const source of ['third', 'second', 'first', 'batter']) {
+            const destination = advancements[source];
+            if (destination === 'home') runsScored++;
+            else if (destination === 'out') {
+                outsAdded++;
+                if (source !== 'batter') runnersOut.push(source);
+            } else if (destination) {
+                newRunners[destination === 'stay' ? source : destination] = source;
             }
         }
-
-        // 2塁走者
-        if (advancements.second) {
-            if (advancements.second === 'third') {
-                game.runnersOnBase.third = game.runnersOnBase.second;
-                game.runnersOnBase.second = null;
-                messages.push('2塁走者3塁へ');
-            } else if (advancements.second === 'home') {
-                runs++;
-                if (game.isTopHalf) {
-                    game.awayScore++;
-                } else {
-                    game.homeScore++;
-                }
-                game.runnersOnBase.second = null;
-                messages.push('2塁走者ホーム');
-            } else if (advancements.second === 'out') {
-                game.runnersOnBase.second = null;
-                game.outs++;
-                outs++;
-                messages.push('2塁走者アウト');
-            }
-        }
-
-        // 1塁走者
-        if (advancements.first) {
-            if (advancements.first === 'second') {
-                game.runnersOnBase.second = game.runnersOnBase.first;
-                game.runnersOnBase.first = null;
-                messages.push('1塁走者2塁へ');
-            } else if (advancements.first === 'third') {
-                game.runnersOnBase.third = game.runnersOnBase.first;
-                game.runnersOnBase.first = null;
-                messages.push('1塁走者3塁へ');
-            } else if (advancements.first === 'home') {
-                runs++;
-                if (game.isTopHalf) {
-                    game.awayScore++;
-                } else {
-                    game.homeScore++;
-                }
-                game.runnersOnBase.first = null;
-                messages.push('1塁走者ホーム');
-            } else if (advancements.first === 'out') {
-                game.runnersOnBase.first = null;
-                game.outs++;
-                outs++;
-                messages.push('1塁走者アウト');
-            }
-        }
-
-        // 打者の処理
-        if (advancements.batter === 'out') {
-            game.outs++;
-            outs++;
-            messages.push('打者アウト');
-        } else if (advancements.batter === 'first') {
-            game.runnersOnBase.first = {
-                name: game.currentBatter.name,
-                battingOrder: game.currentBatter.battingOrder,
-                playerId: game.currentBatter.playerId
-            };
-            messages.push('打者1塁へ');
-        } else if (advancements.batter === 'second') {
-            game.runnersOnBase.second = {
-                name: game.currentBatter.name,
-                battingOrder: game.currentBatter.battingOrder,
-                playerId: game.currentBatter.playerId
-            };
-            messages.push('打者2塁へ');
-        } else if (advancements.batter === 'third') {
-            game.runnersOnBase.third = {
-                name: game.currentBatter.name,
-                battingOrder: game.currentBatter.battingOrder,
-                playerId: game.currentBatter.playerId
-            };
-            messages.push('打者3塁へ');
-        }
-
-        atBat.runs = runs;
-        atBat.runnersAfterPlay = {
-            first: game.runnersOnBase.first ? {...game.runnersOnBase.first} : null,
-            second: game.runnersOnBase.second ? {...game.runnersOnBase.second} : null,
-            third: game.runnersOnBase.third ? {...game.runnersOnBase.third} : null
-        };
-
-        // 打席を完了
-        atBat.endTime = new Date().toISOString();
-        gameManager.currentGame.completedAtBats.push(atBat);
-        gameManager.currentGame.currentAtBat = null;
-
-        // 統計更新
-        gameManager.updatePlayerStats(atBat);
-
-        // 次の打者へ
-        gameManager.advanceToNextBatter();
-
-        // 3アウトチェック
-        if (game.outs >= 3) {
-            await gameManager.endHalfInning();
-            this.showSuccess(`${atBat.resultDetail}：${messages.join('、')}${runs > 0 ? `、${runs}得点` : ''}。3アウトチェンジ`);
-        } else {
-            await gameManager.saveGame();
-            this.updateGameDisplay();
-            this.clearBatterForm();
-            this.showSuccess(`${atBat.resultDetail}：${messages.join('、')}${runs > 0 ? `、${runs}得点` : ''}（${game.outs}アウト）`);
-        }
+        gameManager.currentAtBat.errorPosition = position;
+        gameManager.addError();
+        await this.finalizeAtBat('reached_on_error',
+            `${i18n.t(BASEBALL_CONFIG.ERROR_TYPES[errorType].label)} (${i18n.t('pos_' + position)})`,
+            { newRunners, newRunnersBySourceBase: true, runsScored, outsAdded, runnersOut,
+                batterResult: advancements.batter === 'out' ? 'out' : advancements.batter }, batter);
     }
 
     async processFoulFlyDrop() {
@@ -9905,22 +9825,25 @@ class BaseballApp {
         // 打者が自責点対象かを判定
         const batterIsEarned = gameManager.isBatterEarned(result);
 
-        // 走者調整画面の結果は走者を「元の塁」で表すので、進塁前の走者も同じ表し方にそろえて照合する
+        // Keep calculation markers until earned-run/responsible-pitcher calculation is complete.
         let runnersBefore = oldRunners;
-        let runnersAfter = advancement.newRunners;
         if (advancement.newRunnersBySourceBase) {
-            runnersBefore = {};
-            runnersAfter = {};
-            ['first', 'second', 'third'].forEach(base => {
-                runnersBefore[base] = oldRunners[base] ? base : null;
-                const source = advancement.newRunners[base];
-                const runner = oldRunners[source];
-                // 代走などの名前を持つ走者はそのまま引き継ぐ
-                const isNamed = typeof runner === 'object' ||
-                    (typeof runner === 'string' && !['batter', 'first', 'second', 'third'].includes(runner));
-                runnersAfter[base] = runner && isNamed ? runner : source;
-            });
+            runnersBefore = Object.fromEntries(['first', 'second', 'third'].map(base =>
+                [base, oldRunners[base] ? base : null]));
         }
+        const runnerBatter = batter || gameManager.getCurrentBatter();
+        const batterIdentity = {
+            playerId: runnerBatter.id ?? gameManager.currentAtBat?.playerId,
+            name: runnerBatter.name,
+            battingOrder: runnerBatter.battingOrder
+        };
+        const runnersAfter = Object.fromEntries(['first', 'second', 'third'].map(base => {
+            const source = advancement.newRunners[base];
+            const isNewBatter = source === 'batter' && (advancement.newRunnersBySourceBase ||
+                advancement.batterRunnerBase === undefined || advancement.batterRunnerBase === base);
+            return [base, isNewBatter ? { ...batterIdentity } :
+                (advancement.newRunnersBySourceBase && source ? oldRunners[source] : source)];
+        }));
 
         // 自責点計算
         const { earnedRunsScored, newEarnedStatus } = gameManager.calculateEarnedAdvancement(
@@ -10717,6 +10640,7 @@ class BaseballApp {
             ...advancement,
             newRunners: { ...gameManager.currentGame.runnersOnBase },
             newRunnersBySourceBase: false,
+            batterRunnerBase: undefined,
             runnersOut: [] // 追加プレー後の塁は調整画面の「元の塁」と対応しない
         };
 
