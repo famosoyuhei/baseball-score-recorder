@@ -10,7 +10,8 @@
       "Bash(git branch:*)",
       "Bash(git remote:*)",
       "Bash(git push:*)",
-      "Bash(ls:*)"
+      "Bash(ls:*)",
+      "Bash(cat \"C:\\\\Users\\\\ichry\\\\.claude\\\\scheduled-tasks\\\\weekly-post-draft\\\\SKILL.md\" 2>/dev/null || echo \"NOT FOUND\")"
     ]
   }
 }
