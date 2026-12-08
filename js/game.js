@@ -463,6 +463,35 @@ class GameManager {
                 .map(player => Player.fromJSON(player));
         }
 
+        // 打席記録を実行状態の復元と打者成績の再構築に使う。
+        const atBats = [];
+        for (const inning of this.currentGame.innings) {
+            const team = inning.isTopHalf ? 'away' : 'home';
+            for (const atBat of await storage.getAtBatsByInning(inning.id)) {
+                atBats.push({ ...atBat, team });
+            }
+        }
+        // 記録済みの半イニング・打席を再利用する。中断打席は次の打者へ進めない。
+        this.currentInning = this.currentGame.innings.find(inning =>
+            inning.inning === this.currentGame.currentInning &&
+            inning.isTopHalf === this.currentGame.isTopHalf) || null;
+        this.currentAtBat = null;
+        this.currentBattingOrder = { home: 1, away: 1 };
+        const orderedAtBats = [...atBats].sort((a, b) => a.id - b.id);
+        for (const atBat of orderedAtBats) {
+            this.currentBattingOrder[atBat.team] = atBat.result && !atBat.interrupted
+                ? (atBat.battingOrder % 9) + 1 : atBat.battingOrder;
+        }
+        const activeAtBat = orderedAtBats.findLast(atBat =>
+            atBat.inningId === this.currentInning?.id &&
+            !atBat.result && !atBat.endTime && !atBat.interrupted);
+        if (activeAtBat) {
+            this.currentAtBat = AtBat.fromJSON(activeAtBat);
+            this.currentAtBat.pitches = (await storage.getPitchesByAtBat(activeAtBat.id))
+                .sort((a, b) => a.pitchNumber - b.pitchNumber)
+                .map(pitch => Pitch.fromJSON(pitch));
+        }
+
         // 古い形式のサフィックス（番、º、°）を選手名から除去
         const cleaned = await this.cleanPlayerNameSuffixes();
 
@@ -473,13 +502,6 @@ class GameManager {
         }
 
         // 選手名で保存された打席も数えられるよう、打者成績は打席記録から作り直す
-        const atBats = [];
-        for (const inning of this.currentGame.innings) {
-            const team = inning.isTopHalf ? 'away' : 'home';
-            for (const atBat of await storage.getAtBatsByInning(inning.id)) {
-                atBats.push({ ...atBat, team });
-            }
-        }
         this.rebuildBatterStats(this.currentGame.players, atBats);
 
         // 保存済みの履歴ジャーナルがあれば読み込む（無い試合は空から開始）

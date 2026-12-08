@@ -7,6 +7,7 @@
     "start": "node scripts/serve-static.mjs",
     "build": "node scripts/build.js",
     "test:ai-matrix": "node scripts/ai-employee-mode-matrix.mjs",
+    "test:saved-pitch-resume": "node scripts/saved-pitch-resume-regression.mjs",
     "test:runner-third-out": "node scripts/runner-third-out-regression.mjs",
     "test:strikeout-outs": "node scripts/strikeout-outs-regression.mjs",
     "test:runner-adjustment": "node scripts/runner-adjustment-regression.mjs",
