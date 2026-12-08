@@ -164,6 +164,58 @@ test('代打は打順番号で保存された前の打者の打席を引き継�
     assert.deepEqual(actual, { owner: 1, current: 'ph_1' });
 });
 
+test('選手交代の代打は別の選手になり、前の打者の成績を引き継がない', async (page) => {
+    await record(page, 'single');
+    const actual = await page.evaluate(async () => {
+        gameManager.currentBattingOrder.away = 1;
+        const modal = document.createElement('div');
+        modal.innerHTML = '<input type="checkbox" id="usePinchHitter" checked><input id="pinchHitterName" value="たかはし">';
+        await app.executeBattingSubstitution(modal, 'away');
+        const batter = gameManager.getCurrentBatter();
+        await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+        await gameManager.recordAtBatResult('groundout');
+        const game = gameManager.currentGame;
+        await app.showGameDetail(game.id);
+        const rows = [...document.querySelector('#gameDetailBody .batting-grid-table').querySelectorAll('tbody tr')]
+            .slice(0, 3)
+            .map((row) => [1, 2, 3, 8].map((cell) => row.children[cell].textContent.trim()));
+        return {
+            batter: batter.name,
+            rows,
+            pending: game.players.away.filter((p) => p.position === '打').map((p) => p.name),
+        };
+    });
+    assert.equal(actual.batter, 'たかはし');
+    assert.deepEqual(actual.rows.map((row) => row.slice(0, 3)), [['1', '1', '1'], ['たかはし', '1', '0'], ['2', '0', '0']]);
+    assert.notEqual(actual.rows[0][3], actual.rows[1][3], '打席は打った選手の行にだけ出る');
+    assert.deepEqual(actual.pending, ['たかはし']);
+});
+
+test('代打を守備固めと交代しても、代打の成績が残る', async (page) => {
+    const actual = await page.evaluate(async () => {
+        const modal = document.createElement('div');
+        modal.innerHTML = '<input type="checkbox" id="usePinchHitter" checked><input id="pinchHitterName" value="たかはし">';
+        await app.executeBattingSubstitution(modal, 'away');
+        const pinch = gameManager.getCurrentBatter();
+        await gameManager.startAtBat(pinch.id, pinch.battingOrder);
+        await gameManager.recordAtBatResult('single');
+        const player = gameManager.currentGame.players.away.find((p) => p.id === pinch.id);
+        const screen = document.createElement('div');
+        screen.innerHTML = `<input type="radio" name="choice_${pinch.id}" value="replace" checked>
+            <input class="replacement-name" data-player-id="${pinch.id}" value="わたなべ">
+            <select class="replacement-position" data-player-id="${pinch.id}"><option value="SS" selected></option></select>`;
+        await app.processSubstituteDefensivePositions(screen, 'away', [player]);
+        const game = gameManager.currentGame;
+        gameManager.currentBattingOrder.away = 1;
+        return {
+            hits: game.players.away.find((p) => p.name === 'たかはし')?.stats.hits,
+            current: gameManager.getCurrentBatter().name,
+            names: (await gameManager.getAllAtBats()).map((a) => a.playerName),
+        };
+    });
+    assert.deepEqual(actual, { hits: 1, current: 'わたなべ', names: ['たかはし'] });
+});
+
 test('試合を再開しても、他の試合の選手は混ざらない', async (page) => {
     await single(page);
     const firstId = await page.evaluate(() => gameManager.currentGame.id);

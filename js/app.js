@@ -3265,12 +3265,16 @@ class BaseballApp {
                 throw new Error('代打選手名を入力してください');
             }
 
-            // 現在の打者を代打に交代
-            const battingPlayer = game.players[battingTeam].find(p => p.battingOrder === currentBatter.battingOrder);
+            // 現在の打者を代打に交代。打席は選手IDで結び付くため、改名せず別の選手として追加する
+            const battingPlayer = game.players[battingTeam].find(p => p.id === currentBatter.id);
             if (battingPlayer) {
-                battingPlayer.name = pinchHitterName;
-                battingPlayer.position = '打'; // 代打マーク
-                await storage.savePlayer(battingPlayer.toJSON());
+                const pinchHitter = new Player(pinchHitterName, battingTeam, '打', battingPlayer.battingOrder); // 代打マーク
+                pinchHitter.enteredGameAt = new Date().toISOString();
+                pinchHitter.id = await storage.savePlayer(pinchHitter.toJSON());
+                battingPlayer.isActive = false;
+                battingPlayer.substitutedBy = pinchHitter.id;
+                battingPlayer.substitutedAt = pinchHitter.enteredGameAt;
+                game.players[battingTeam].push(pinchHitter);
             }
         }
 
@@ -3562,7 +3566,7 @@ class BaseballApp {
                     <div class="current-defense-info">
                         <h4>現在の守備陣</h4>
                         <div class="current-defense-list">
-                            ${game.players[battingTeam].filter(p => p.position !== '打' && p.position !== '走').map(player => `
+                            ${game.players[battingTeam].filter(p => p.isActive !== false && p.position !== '打' && p.position !== '走').map(player => `
                                 <div class="defense-player">
                                     <span>${player.battingOrder}${i18n.t('battingOrderSuffix')} ${player.name}</span>
                                     <span>(${i18n.t(`pos_${player.position}`) || player.position})</span>
@@ -3615,7 +3619,7 @@ class BaseballApp {
         const usedPositions = new Set();
 
         // 現在の守備選手の位置を記録
-        game.players[battingTeam].filter(p => p.position !== '打' && p.position !== '走').forEach(player => {
+        game.players[battingTeam].filter(p => p.isActive !== false && p.position !== '打' && p.position !== '走').forEach(player => {
             if (player.position) {
                 usedPositions.add(player.position);
             }
@@ -3672,11 +3676,11 @@ class BaseballApp {
                 const newPlayer = new Player(replacementName, battingTeam, replacementPosition, player.battingOrder);
                 newPlayer.id = await storage.savePlayer(newPlayer.toJSON());
 
-                // 古い選手を削除してリストから置き換え
-                const playerIndex = game.players[battingTeam].findIndex(p => p.id === player.id);
-                if (playerIndex !== -1) {
-                    game.players[battingTeam][playerIndex] = newPlayer;
-                }
+                // 退く選手は成績を残すため一覧に残し、出場中から外す
+                player.isActive = false;
+                player.substitutedBy = newPlayer.id;
+                player.substitutedAt = newPlayer.enteredGameAt = new Date().toISOString();
+                game.players[battingTeam].push(newPlayer);
 
                 usedPositions.add(replacementPosition);
                 // 投手交代をスティントに記録
@@ -14274,7 +14278,7 @@ class BaseballApp {
         const teamName = team === 'away' ? game.awayTeam : game.homeTeam;
         const players = (game.players[team] || [])
             .filter(p => p.battingOrder > 0)
-            .sort((a,b) => a.battingOrder - b.battingOrder || (a.enteredGameAt||'') > (b.enteredGameAt||'') ? 1 : -1);
+            .sort((a,b) => a.battingOrder - b.battingOrder || (a.enteredGameAt||'').localeCompare(b.enteredGameAt||''));
 
         // inningId → { battingOrder → [AtBat] }
         const abMap = {};
@@ -14305,7 +14309,10 @@ class BaseballApp {
                 const num = idx + 1;
                 const inn = innByNum[num];
                 if (!inn) return `<td class="no-bat-cell"><span>···</span></td>`;
-                const absHere = (abMap[inn.id] || {})[player.battingOrder] || [];
+                // 打者を特定できない打席は、その打順の先頭の行に出す
+                const firstOfOrder = players.find(p => p.battingOrder === player.battingOrder);
+                const absHere = ((abMap[inn.id] || {})[player.battingOrder] || [])
+                    .filter(a => (gameManager.findAtBatPlayer(game.players[team], a) || firstOfOrder) === player);
                 if (absHere.length === 0) return `<td class="no-bat-cell"><span>···</span></td>`;
 
                 const parts = absHere.map(a => {

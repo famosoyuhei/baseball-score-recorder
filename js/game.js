@@ -1835,7 +1835,7 @@ class GameManager {
     async checkAndHandleSubstitutionPositions(battingTeam) {
         // 代打・代走選手（守備位置が'打'や'走'の選手）がいるかチェック
         const substitutePlayers = this.currentGame.players[battingTeam].filter(
-            player => player.position === '打' || player.position === '走'
+            player => player.isActive !== false && (player.position === '打' || player.position === '走')
         );
 
         if (substitutePlayers.length > 0) {
