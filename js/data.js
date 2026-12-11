@@ -122,6 +122,7 @@ class Game {
             homeTeam: this.homeTeam,
             awayTeam: this.awayTeam,
             recordingLevel: this.recordingLevel,
+            recordingMode: this.recordingMode,
             playerDetailLevel: this.playerDetailLevel,
             dhRule: this.dhRule,
             dhActive: this.dhActive,
@@ -160,6 +161,7 @@ class Game {
     static fromJSON(data) {
         const game = new Game(data.homeTeam, data.awayTeam, data.recordingLevel, data.playerDetailLevel);
         Object.assign(game, data);
+        game.recordingMode = data.recordingMode === 'tv' ? 'tv' : 'bench';
         game.classification = Game.normalizeClassification(game.classification);
         return game;
     }

@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node scripts/serve-static.mjs",
     "build": "node scripts/build.js",
+    "test:full-game-matrix": "node scripts/ai-full-game-matrix.cjs",
+    "test:mid-at-bat-pitcher-change": "node scripts/mid-at-bat-pitcher-change-regression.mjs",
     "test:ai-matrix": "node scripts/ai-employee-mode-matrix.mjs",
     "test:batter-mode": "node scripts/batter-mode-regression.mjs",
     "test:saved-pitch-resume": "node scripts/saved-pitch-resume-regression.mjs",

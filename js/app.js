@@ -9626,7 +9626,9 @@ class BaseballApp {
 
             // 通常の打席記録処理
             // 打席開始
-            await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+            if (!gameManager.currentAtBat) {
+                await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+            }
 
             // エラー情報を処理
             if (this.currentErrors && this.currentErrors.length > 0) {
@@ -11338,17 +11340,12 @@ class BaseballApp {
             : null;
 
         try {
+            const priorPitchActions = result === 'hit_by_pitch' && gameManager.currentAtBat
+                ? this.pitchActionHistory : null;
             // 打席が開始されていない場合は開始
             if (!gameManager.currentAtBat) {
                 const batter = gameManager.getCurrentBatter();
                 await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
-            }
-
-            // 死球の場合は特別処理（打席完了）
-            if (result === 'hit_by_pitch') {
-                await this.processHitByPitch(selectedPitchType);
-                await gameManager.journalCommit(journalToken);
-                return;
             }
 
             // ファウルフライ落球の場合は特別処理（打席継続、エラー記録）
@@ -11365,6 +11362,17 @@ class BaseballApp {
             };
 
             await gameManager.recordPitch(pitchData);
+
+            // 死球の1球と打席結果・進塁は同じジャーナルで取り消す。
+            if (result === 'hit_by_pitch') {
+                await this.processHitByPitch();
+                await gameManager.journalCommit(journalToken);
+                this.pitchActionHistory = [{
+                    type: 'pitch', result, journalSeq: gameManager.journalTopSeq(), priorPitchActions
+                }];
+                this._updatePitchUndoBtn();
+                return;
+            }
 
             // アクション履歴に積む
             if (!this.pitchActionHistory) this.pitchActionHistory = [];
@@ -12647,15 +12655,15 @@ class BaseballApp {
     // 打席途中の投手交代を検出し、必要に応じてカウント入力を求める
     async handleMidAtBatPitcherChange(oldPitcherId) {
         if (!gameManager.currentAtBat || !oldPitcherId) return;
-        const mode = gameManager.currentGame?.recordingMode;
-        if (mode === 'pitch') {
+        const level = gameManager.currentGame?.recordingLevel;
+        if (level === 'pitch') {
             // 球ごとモード：カウントは自動取得
             gameManager.currentAtBat.midAtBatPitchChange = {
                 previousPitcherId: oldPitcherId,
                 balls: gameManager.currentGame.balls,
                 strikes: gameManager.currentGame.strikes
             };
-        } else if (mode === 'batter') {
+        } else if (level === 'batter') {
             // 打席ごとモード：ユーザーにカウントを選択させる
             await this.showMidAtBatPitcherChangeCountModal(oldPitcherId);
         }
@@ -12873,6 +12881,21 @@ class BaseballApp {
         const last = history[history.length - 1];
 
         try {
+            if (last.type === 'pitch' && last.result === 'hit_by_pitch') {
+                if (!last.journalSeq || last.journalSeq !== gameManager.journalTopSeq() ||
+                    !await gameManager.journalUndo()) {
+                    this.showError('取り消す投球がありません');
+                    return;
+                }
+                this.pitchActionHistory = last.priorPitchActions || [];
+                this.updateCurrentInningDisplay();
+                this.updateGameDisplay();
+                this.updatePitchDisplay();
+                this._updatePitchUndoBtn();
+                this.showSuccess('前球を取り消しました');
+                return;
+            }
+
             // 履歴ジャーナルが使える場合はジャーナルで1ステップ戻る（対象範囲の操作のみ）。
             // ジャーナルが無い試合や対象外の操作は従来方式にフォールバックする。
             if (typeof gameManager.journalCanUndo === 'function' && gameManager.journalCanUndo()) {

@@ -479,12 +479,13 @@ class GameManager {
         this.currentBattingOrder = { home: 1, away: 1 };
         const orderedAtBats = [...atBats].sort((a, b) => a.id - b.id);
         for (const atBat of orderedAtBats) {
-            this.currentBattingOrder[atBat.team] = atBat.result && !atBat.interrupted
+            const continues = atBat.result === 'obstruction' && !atBat.endTime;
+            this.currentBattingOrder[atBat.team] = atBat.result && !atBat.interrupted && !continues
                 ? (atBat.battingOrder % 9) + 1 : atBat.battingOrder;
         }
         const activeAtBat = orderedAtBats.findLast(atBat =>
             atBat.inningId === this.currentInning?.id &&
-            !atBat.result && !atBat.endTime && !atBat.interrupted);
+            (!atBat.result || atBat.result === 'obstruction') && !atBat.endTime && !atBat.interrupted);
         if (activeAtBat) {
             this.currentAtBat = AtBat.fromJSON(activeAtBat);
             this.currentAtBat.pitches = (await storage.getPitchesByAtBat(activeAtBat.id))
