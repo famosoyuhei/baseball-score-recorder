@@ -17,7 +17,7 @@ async function one(browser,combo){
   if(!process.env.FAST_UI){const target=p.locator(s);await target.waitFor({state:'visible'});await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'center',behavior:'instant'}));return target.click();}
   const loc=p.locator(s);
   await loc.waitFor({state:'visible'});
-  return loc.evaluate(el=>{if(el.disabled||!el.getClientRects().length)throw Error('button not actionable');el.click()});
+  if(!await loc.evaluate(el=>{if(el.disabled||!el.getClientRects().length)return false;el.click();return true;}))await loc.click();
  },  vis=s=>p.locator(s).isVisible(), pick=(s,x)=>p.selectOption(s,x);
  const wait=(f,a)=>p.waitForFunction(f,a,{timeout:15000});
  const dismiss=async s=>{const loc=p.locator(s);if(!await loc.isVisible())return;try{await loc.click({timeout:15000});}catch(e){if(await loc.isVisible())throw e;}};
@@ -36,12 +36,15 @@ async function one(browser,combo){
   if(active)await p.locator(mode==='inning'?'#endHalfInning':mode==='batter'?'#recordAtBat':'#recordPitch').waitFor();
  }
  async function pitch(value,{extra=true}={}){
-  const seq=await p.evaluate(()=>gameManager.journalTopSeq()||0);
+  const before=await p.evaluate(()=>{const g=gameManager.currentGame;return {seq:gameManager.journalTopSeq()||0,balls:g.balls,strikes:g.strikes,runners:Object.values(g.runnersOnBase).some(Boolean)}});
+  const expectsDialog=extra&&before.runners&&(value==='ball'?before.balls<3:['strike_looking','strike_swinging'].includes(value)&&before.strikes<2);
   await c('.pitch-result-btn[data-result="'+value+'"]');
   await c('#recordPitch');
-  await wait(n=>(gameManager.journalTopSeq()||0)>n,seq);
+  await wait(n=>(gameManager.journalTopSeq()||0)>n,before.seq);
   pitchesWritten.push(value);
-  if(extra){await dismiss('#noAdditionalPlayBtn');await dismiss('#resumePlayBtn');}
+  if(expectsDialog){await p.locator('#noAdditionalPlayBtn:visible').click();}
+  else if(extra){await dismiss('#noAdditionalPlayBtn');}
+  if(extra)await dismiss('#resumePlayBtn');
  }
  async function pitchHr(){
   await pitch('hit',{extra:false});

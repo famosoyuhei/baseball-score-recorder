@@ -5,10 +5,10 @@ import { once } from 'node:events';
 import { chromium } from 'playwright';
 import { mkdir } from 'node:fs/promises';
 await mkdir('test-results/pitcher-change',{recursive:true});
-const port=4196;
+const port=Number(process.env.BASEBALL_APP_PORT || 4196);
 const server=spawn(process.execPath,['scripts/serve-static.mjs','--port',String(port)],{stdio:['ignore','pipe','inherit']});
 await once(server.stdout,'data');
-const browser=await chromium.launch();
+const browser=await chromium.launch({executablePath:process.env.BASEBALL_CHROMIUM_PATH || undefined});
 async function settle(p){await p.waitForTimeout(150);for(const s of ['#noAdditionalPlayBtn','#resumePlayBtn','.auto-apply'])if(await p.locator(s).isVisible())await p.locator(s).click();}
 async function start(p,level='pitch',mode='tv',detail='standard'){
  await p.goto(`http://127.0.0.1:${port}`);await p.locator('#startBtn').click();
@@ -36,36 +36,38 @@ async function change(p,name='救援'){
 async function resume(p){const saved=p.waitForEvent('dialog');await p.locator('#saveGame').click();await saved;await p.reload();await p.locator('#loadGameBtn').click();await p.locator('.load-game-btn').first().click();await p.locator('#gameScreen.active').waitFor();await p.waitForTimeout(200);}
 let failures=0;
 try{
- for(const mode of ['tv','bench'])for(const balls of [2,1]){
+ for(const mode of ['tv','bench'])for(const [balls,strikes] of [[2,0],[2,1],[2,2],[3,0],[3,1],[3,2],[1,0]]){
  const c=await browser.newContext({locale:'ja-JP',serviceWorkers:'block'});const p=await c.newPage();p.setDefaultTimeout(5000);p.on('dialog',d=>d.accept());
  try{
  await start(p,'pitch',mode);
- if(balls===2){
+ if(balls===2 && strikes===0){
  await p.locator('.pitch-result-btn[data-result="hit_by_pitch"]').click();await p.locator('#recordPitch').click();
  await p.waitForFunction(()=>Boolean(gameManager.currentGame.runnersOnBase.first)&&!gameManager.currentAtBat);await settle(p);
  }
  for(let i=0;i<balls;i++)await pitch(p);
+ for(let i=0;i<strikes;i++)await pitch(p,'strike_looking');
  const before=await snap(p);const old=await change(p);await p.locator('.substitution-modal').waitFor({state:'detached'});
- await p.screenshot({path:`test-results/pitcher-change/pitch-${mode}-${balls}-0.png`,fullPage:true});
+ await p.screenshot({path:`test-results/pitcher-change/pitch-${mode}-${balls}-${strikes}.png`,fullPage:true});
  const after=await snap(p);const fresh=after.game.players.home.find(x=>x.name==='救援');assert.notEqual(fresh.id,old.id);
- assert.deepEqual(after.ab.midAtBatPitchChange,{previousPitcherId:old.id,balls,strikes:0},'same at-bat must retain previous pitcher and count');
+ assert.deepEqual(after.ab.midAtBatPitchChange,{previousPitcherId:old.id,balls,strikes},'same at-bat must retain previous pitcher and count');
  assert.equal(after.ab.id,before.ab.id);assert.deepEqual(after.ab.pitches,before.ab.pitches);assert.deepEqual(after.order,before.order);
  for(const k of ['runnersOnBase','runnersResponsiblePitcher','outs'])assert.deepEqual(after.game[k],before.game[k]);
  await resume(p);const loaded=await snap(p);assert.deepEqual(loaded.ab,after.ab);assert.deepEqual(loaded.order,after.order);
  for(let i=balls;i<4;i++)await pitch(p);
  await p.locator('#atBatResultButtons [data-result="walk"]').click();await p.locator('#completeAtBat').click();await settle(p);
  await p.waitForFunction(()=>!gameManager.currentAtBat);
- const done=await snap(p);assert.equal(done.game.runnersResponsiblePitcher.first,balls>=2?old.id:fresh.id);
- if(balls===2){assert.equal(done.game.runnersResponsiblePitcher.second,old.id);assert.deepEqual(done.game.runnersOnBase.second,before.game.runnersOnBase.first);}
- // Existing pitcher statistics charge the completed walk to the active pitcher; runner responsibility is separate.
- assert.equal(done.game.players.home.find(x=>x.id===old.id).stats.walksAllowed,0);
- assert.equal(done.game.players.home.find(x=>x.id===fresh.id).stats.walksAllowed,1);
- const abs=await p.evaluate(()=>gameManager.getAllAtBats());const completed=abs.filter(x=>x.result==='walk');assert.equal(completed.length,1);assert.equal(completed[0].id,before.ab.id);assert.equal((await p.evaluate(id=>storage.getPitchesByAtBat(id),before.ab.id)).length,4);
+ const prior=['2-0','2-1','3-0','3-1','3-2'].includes(`${balls}-${strikes}`);
+ const done=await snap(p);assert.equal(done.game.runnersResponsiblePitcher.first,prior?old.id:fresh.id);
+ assert.equal(done.game.pitchCounts.home,4+strikes+Number(balls===2&&strikes===0));
+ if(balls===2&&strikes===0){assert.equal(done.game.runnersResponsiblePitcher.second,old.id);assert.deepEqual(done.game.runnersOnBase.second,before.game.runnersOnBase.first);}
+ assert.equal(done.game.players.home.find(x=>x.id===old.id).stats.walksAllowed,Number(prior));
+ assert.equal(done.game.players.home.find(x=>x.id===fresh.id).stats.walksAllowed,Number(!prior));
+ const abs=await p.evaluate(()=>gameManager.getAllAtBats());const completed=abs.filter(x=>x.result==='walk');assert.equal(completed.length,1);assert.equal(completed[0].id,before.ab.id);assert.equal(completed[0].pitcherIdAtCompletion,fresh.id);assert.equal((await p.evaluate(id=>storage.getPitchesByAtBat(id),before.ab.id)).length,4+strikes);
  await resume(p);const finalLoaded=await snap(p);
  assert.deepEqual(finalLoaded.game.runnersResponsiblePitcher,done.game.runnersResponsiblePitcher);
  assert.deepEqual(finalLoaded.game.players.home.map(x=>[x.id,x.stats.walksAllowed]),done.game.players.home.map(x=>[x.id,x.stats.walksAllowed]));
- console.log(`PASS pitch/${mode} ${balls}-0: same at-bat, pitches, resume, walk stats and responsibility`);
- }catch(e){failures++;console.error(`FAIL pitch/${mode} ${balls}-0`,e.message);}finally{await c.close();}
+ console.log(`PASS pitch/${mode} ${balls}-${strikes}: same at-bat, pitches, resume, walk stats and responsibility`);
+ }catch(e){failures++;console.error(`FAIL pitch/${mode} ${balls}-${strikes}`,e.message);}finally{await c.close();}
  }
 
  for(const mode of ['bench','tv']){
@@ -93,7 +95,7 @@ try{
  await p.waitForFunction(()=>!gameManager.currentAtBat&&!gameManager._pendingEntry);
  const done=await snap(p);assert.equal(done.game.runnersResponsiblePitcher.first,old.id);
  const completed=(await p.evaluate(()=>gameManager.getAllAtBats())).filter(x=>x.result==='walk');assert.equal(completed.length,1);assert.equal(completed[0].id,after.ab.id);assert.deepEqual(completed[0].midAtBatPitchChange,after.ab.midAtBatPitchChange);
- assert.equal(done.game.players.home.find(x=>x.id===old.id).stats.walksAllowed,0);assert.equal(done.game.players.home.find(x=>x.name==='抑え').stats.walksAllowed,1);
+ assert.equal(done.game.players.home.find(x=>x.id===old.id).stats.walksAllowed,1);assert.equal(done.game.players.home.find(x=>x.name==='抑え').stats.walksAllowed,0);
  console.log(`PASS batter/${mode}: between-batter no picker, ongoing picker, same at-bat and resume`);
  }catch(e){failures++;console.error(`FAIL batter/${mode}`,e.stack);}finally{await c.close();}
  }

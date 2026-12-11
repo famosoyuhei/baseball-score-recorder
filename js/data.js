@@ -361,6 +361,7 @@ class AtBat {
         this.foulFlyDroppedCount = 0;
         // 責任走者追跡用：打席途中投手交代情報
         this.midAtBatPitchChange = null; // { previousPitcherId, balls, strikes } | null
+        this.pitcherIdAtCompletion = null; // 再集計用: 打席完了時の実投手（四球の責任投手とは限らない）
         // クイック記録モード用フラグ
         this.isQuickRecord = false; // クイック記録で作成されたか
         this.needsDetailFill = false; // 詳細情報の追記が必要か
@@ -402,6 +403,7 @@ class AtBat {
             fielderPlayerId: this.fielderPlayerId || null,
             foulFlyDroppedCount: this.foulFlyDroppedCount || 0,
             midAtBatPitchChange: this.midAtBatPitchChange || null,
+            pitcherIdAtCompletion: this.pitcherIdAtCompletion ?? null,
             outsOnPlay: this.outsOnPlay || null,
             // 打席途中の第3アウトで中断した打席
             ...(this.interrupted ? { interrupted: true } : {})

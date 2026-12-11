@@ -7136,7 +7136,7 @@ class BaseballApp {
 
     // ===== 通常エラー（捕球・送球・落球）の実装 =====
 
-    showRegularErrorModal(errorType) {
+    showRegularErrorModal(errorType, { fromPitch = false, resultDetail = '' } = {}) {
         const game = gameManager.currentGame;
         const errorConfig = BASEBALL_CONFIG.ERROR_TYPES[errorType];
 
@@ -7180,7 +7180,7 @@ class BaseballApp {
                 modal.style.display = 'none';
 
                 // 打者と走者の進塁先を選択するモーダルへ
-                this.showErrorAdvancementModal(errorType, position);
+                this.showErrorAdvancementModal(errorType, position, { fromPitch, resultDetail });
             });
         });
 
@@ -7190,7 +7190,7 @@ class BaseballApp {
         });
     }
 
-    showErrorAdvancementModal(errorType, position) {
+    showErrorAdvancementModal(errorType, position, { fromPitch = false, resultDetail = '' } = {}) {
         const game = gameManager.currentGame;
         const errorConfig = BASEBALL_CONFIG.ERROR_TYPES[errorType];
         const modal = document.getElementById('regularErrorModal');
@@ -7335,11 +7335,29 @@ class BaseballApp {
             }
 
             modal.remove();
-            await this.processRegularError(errorType, position, advancements);
+            if (!fromPitch) {
+                await this.processRegularError(errorType, position, advancements);
+                return;
+            }
+
+            // 球はすでに記録済み。失策と進塁を打席結果のジャーナルにまとめる。
+            const token = await gameManager.journalBegin({ type: 'recordAtBatResult', detail: 'reached_on_error' });
+            const lastPitch = this.pitchActionHistory?.at(-1);
+            try {
+                await this.processRegularError(errorType, position, advancements, resultDetail);
+                await gameManager.journalCommit(token);
+                this.prepareNextBatter();
+                if (lastPitch?.type === 'pitch') this.pitchActionHistory = [lastPitch];
+                this._updatePitchUndoBtn();
+            } catch (error) {
+                gameManager.journalAbort(token);
+                console.error('打席完了エラー:', error);
+                this.showError('打席の完了に失敗しました');
+            }
         });
     }
 
-    async processRegularError(errorType, position, advancements) {
+    async processRegularError(errorType, position, advancements, resultDetail = '') {
         const batter = gameManager.getCurrentBatter();
         // Use the same start/complete boundary as other at-bat results.
         if (!gameManager.currentAtBat) {
@@ -7362,7 +7380,7 @@ class BaseballApp {
         gameManager.currentAtBat.errorPosition = position;
         gameManager.addError();
         await this.finalizeAtBat('reached_on_error',
-            `${i18n.t(BASEBALL_CONFIG.ERROR_TYPES[errorType].label)} (${i18n.t('pos_' + position)})`,
+            `${i18n.t(BASEBALL_CONFIG.ERROR_TYPES[errorType].label)} (${i18n.t('pos_' + position)})${resultDetail ? ' - ' + resultDetail : ''}`,
             { newRunners, newRunnersBySourceBase: true, runsScored, outsAdded, runnersOut,
                 batterResult: advancements.batter === 'out' ? 'out' : advancements.batter }, batter);
     }
@@ -12600,6 +12618,11 @@ class BaseballApp {
         const resultDetail = document.getElementById('atBatResultDetail').value;
 
         try {
+            if (result === 'reached_on_error') {
+                this.showRegularErrorModal('fielding_error', { fromPitch: true, resultDetail });
+                return;
+            }
+
             // 犠打の場合は特別なフローを実行
             if (result === 'sacrifice_bunt') {
                 this.showSacrificeBuntOutcomeModal();

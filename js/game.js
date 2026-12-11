@@ -788,6 +788,7 @@ class GameManager {
             throw new Error('打席が開始されていません');
         }
 
+        this.currentAtBat.pitcherIdAtCompletion = this.getCurrentPitcherId();
         this.currentAtBat.result = result;
         this.currentAtBat.resultDetail = resultDetail;
         this.currentAtBat.runs = runs;
@@ -1160,6 +1161,26 @@ class GameManager {
         }
     }
 
+    _isWalkResult(result) {
+        return result === 'walk' || result === 'intentional_walk';
+    }
+
+    // 公認野球規則 9.16(h): 四球の結果を前任投手に課す交代時カウント。
+    _walkPitcherId(currentPitcherId, midAtBatChange) {
+        const { previousPitcherId, balls, strikes } = midAtBatChange || {};
+        const favorableCount = (balls === 2 && (strikes === 0 || strikes === 1)) ||
+            (balls === 3 && (strikes === 0 || strikes === 1 || strikes === 2));
+        return favorableCount ? (previousPitcherId ?? currentPitcherId) : currentPitcherId;
+    }
+
+    _creditPitcherWalk(pitchingTeam, fallbackPitcherId, atBat) {
+        const players = this.currentGame.players[pitchingTeam];
+        const find = id => id == null ? null : players.find(p => String(p.id) === String(id));
+        const actualPitcher = find(atBat?.pitcherIdAtCompletion) || find(fallbackPitcherId);
+        const walkPitcher = find(this._walkPitcherId(actualPitcher?.id, atBat?.midAtBatPitchChange)) || actualPitcher;
+        if (walkPitcher?.stats) walkPitcher.stats.walksAllowed = (walkPitcher.stats.walksAllowed || 0) + 1;
+    }
+
     // 打席結果後の責任走者担当投手を計算
     // midAtBatChange: { previousPitcherId, balls, strikes } | null
     calculateResponsiblePitcherAdvancement(oldRunners, oldResponsiblePitcher, newRunners, runsScored, atBatResult, midAtBatChange, runnersOut = []) {
@@ -1169,10 +1190,8 @@ class GameManager {
         // 打者走者の責任投手を決定
         let batterPitcherId;
         if (midAtBatChange) {
-            // 打席途中交代ルール：四球かつ交代時2ボール以上→交代前投手の責任、それ以外→交代後投手
-            const isWalk = atBatResult === 'walk' || atBatResult === 'intentional_walk';
-            batterPitcherId = (isWalk && midAtBatChange.balls >= 2)
-                ? midAtBatChange.previousPitcherId
+            batterPitcherId = this._isWalkResult(atBatResult)
+                ? this._walkPitcherId(currentPitcherId, midAtBatChange)
                 : currentPitcherId;
         } else {
             // 槽交替チェック：交代前投手の責任走者がアウトになり打者走者が出塁した場合
@@ -1327,6 +1346,10 @@ class GameManager {
         const pitchingTeam = this.currentGame.isTopHalf ? 'home' : 'away';
         const pitcher = this.currentGame.players[pitchingTeam].find(p => p.position === 'P' && p.isActive);
 
+        if (this._isWalkResult(result)) {
+            this._creditPitcherWalk(pitchingTeam, pitcher?.id, this.currentAtBat);
+        }
+
         if (pitcher) {
             // アウトカウント増加時にイニング数を更新
             if (outsOnPlay) {
@@ -1346,11 +1369,6 @@ class GameManager {
                 result === 'strikeout_swinging' || result === 'strikeout_bunt' ||
                 result === 'strikeout_passed_ball') {
                 pitcher.stats.strikeoutsPitched++;
-            }
-
-            // 与四球
-            if (result === 'walk' || result === 'intentional_walk') {
-                pitcher.stats.walksAllowed++;
             }
 
             // 与死球
@@ -1436,9 +1454,11 @@ class GameManager {
         const pitcher = pitcherId
             ? this.currentGame.players[pitchingTeam].find(p => p.id === pitcherId)
             : this.currentGame.players[pitchingTeam].find(p => p.position === 'P' && p.isActive);
-        if (!pitcher || !pitcher.stats) return;
-
         const result = atBat.result;
+        if (this._isWalkResult(result)) {
+            this._creditPitcherWalk(pitchingTeam, pitcher?.id, atBat);
+        }
+        if (!pitcher || !pitcher.stats) return;
 
         // 投球アウト → イニング数に加算
         if (atBat.outsOnPlay) {
@@ -1458,11 +1478,6 @@ class GameManager {
             result === 'strikeout_swinging' || result === 'strikeout_bunt' ||
             result === 'strikeout_passed_ball') {
             pitcher.stats.strikeoutsPitched++;
-        }
-
-        // 与四球
-        if (result === 'walk' || result === 'intentional_walk') {
-            pitcher.stats.walksAllowed++;
         }
 
         // 与死球
