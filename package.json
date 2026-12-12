@@ -4,6 +4,8 @@
   "private": true,
   "description": "野球スコア記録アプリ - ビルドツール (minify用)。アプリ本体はビルド不要のバニラPWA。",
   "scripts": {
+    "test:pinch-runner": "node scripts/pinch-runner-regression.mjs",
+    "test:mandatory-defense": "node scripts/pinch-runner-regression.mjs mandatory",
     "test:walkoff": "node scripts/walkoff-regression.mjs",
     "start": "node scripts/serve-static.mjs",
     "build": "node scripts/build.js",

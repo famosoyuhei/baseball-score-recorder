@@ -2980,9 +2980,9 @@ class BaseballApp {
         const pinchRunnerArea = document.getElementById('pinchRunnerArea');
         const runnerOptions = [];
 
-        if (runners.first) runnerOptions.push({ base: 'first', name: runners.first });
-        if (runners.second) runnerOptions.push({ base: 'second', name: runners.second });
-        if (runners.third) runnerOptions.push({ base: 'third', name: runners.third });
+        if (runners.first) runnerOptions.push({ base: 'first', name: this.getRunnerDisplayName(runners.first) });
+        if (runners.second) runnerOptions.push({ base: 'second', name: this.getRunnerDisplayName(runners.second) });
+        if (runners.third) runnerOptions.push({ base: 'third', name: this.getRunnerDisplayName(runners.third) });
 
         pinchRunnerArea.innerHTML = `
             <div class="pinch-runner-controls">
@@ -3254,6 +3254,44 @@ class BaseballApp {
 
     async executeBattingSubstitution(modal, battingTeam) {
         const game = gameManager.currentGame;
+        const players = game.players[battingTeam];
+        // Validate every selected runner before changing any player (including a pinch hitter).
+        const replacements = [...modal.querySelectorAll('.pinch-runner-checkbox:checked')].map(checkbox => {
+            const base = checkbox.dataset.base;
+            const runner = game.runnersOnBase[base];
+            const name = modal.querySelector(`.pinch-runner-name[data-base="${base}"]`).value.trim();
+            if (!name) throw new Error(i18n.t('pinchRunnerNameRequired'));
+            const hasId = runner && typeof runner === 'object' && runner.playerId != null;
+            const candidates = players.filter(p => hasId
+                ? String(p.id) === String(runner.playerId)
+                : p.name === (typeof runner === 'string' ? runner : runner?.name));
+            const original = candidates.length === 1 ? candidates[0] : null;
+            if (!original || original.id == null || original.isActive === false || original.isBench ||
+                !original.battingOrder || players.some(p => p !== original && p.isActive !== false &&
+                    !p.isBench && p.battingOrder === original.battingOrder)) {
+                throw new Error(i18n.t('pinchRunnerUnresolved'));
+            }
+            return {base, runner, name, original};
+        });
+        if (new Set(replacements.map(r => r.original.id)).size !== replacements.length) {
+            throw new Error(i18n.t('pinchRunnerUnresolved'));
+        }
+        const token = replacements.length ? await gameManager.journalBegin({type:'substitution', detail:'pinchRunner'}) : null;
+        try {
+            await this._executeBattingSubstitution(modal, battingTeam, replacements);
+            if (token) {
+                await gameManager.saveGame();
+                await gameManager.journalCommit(token);
+                this._updatePitchUndoBtn();
+            }
+        } catch (error) {
+            if (token) gameManager.journalAbort(token);
+            throw error;
+        }
+    }
+
+    async _executeBattingSubstitution(modal, battingTeam, replacements) {
+        const game = gameManager.currentGame;
         const currentBatter = gameManager.getCurrentBatter();
 
         // 代打処理
@@ -3279,23 +3317,21 @@ class BaseballApp {
         }
 
         // 代走処理
-        const runnerCheckboxes = modal.querySelectorAll('.pinch-runner-checkbox:checked');
-        for (const checkbox of runnerCheckboxes) {
-            const base = checkbox.dataset.base;
-            const runnerNameInput = modal.querySelector(`.pinch-runner-name[data-base="${base}"]`);
-            const runnerName = runnerNameInput.value.trim();
-
-            if (!runnerName) {
-                throw new Error(`${base === 'first' ? '1塁' : base === 'second' ? '2塁' : '3塁'}の代走選手名を入力してください`);
-            }
-
-            // 走者を代走に交代
-            game.runnersOnBase[base] = runnerName;
-
-            // 代走選手として記録（暫定的に位置は'走'とする）
-            const newRunner = new Player(runnerName, battingTeam, '走', null);
+        for (const {base, runner, name, original} of replacements) {
+            const newRunner = new Player(name, battingTeam, '走', original.battingOrder);
+            newRunner.isPinchRunner = true;
+            newRunner.needsDefensiveSubstitution = true;
+            newRunner.enteredGameAt = new Date().toISOString();
             newRunner.id = await storage.savePlayer(newRunner.toJSON());
+            original.isActive = false;
+            original.substitutedBy = newRunner.id;
+            original.substitutedAt = newRunner.enteredGameAt;
             game.players[battingTeam].push(newRunner);
+            // Responsibility and earned-run status are parallel maps: leave both untouched.
+            game.runnersOnBase[base] = {
+                ...(typeof runner === 'object' ? runner : {}),
+                playerId: newRunner.id, name: newRunner.name, battingOrder: newRunner.battingOrder
+            };
         }
     }
 
@@ -8475,12 +8511,18 @@ class BaseballApp {
 
         document.body.appendChild(modal);
 
-        document.querySelectorAll('.btn-position').forEach(btn => {
-            btn.addEventListener('click', () => {
+        modal.querySelectorAll('.btn-position').forEach(btn => {
+            btn.addEventListener('click', async () => {
                 const position = btn.dataset.position;
-                modal.remove();
-                this.processMandatoryDefensiveSubstitution(team, player, position, keepName);
-                resolve();
+                modal.querySelectorAll('button').forEach(b => { b.disabled = true; });
+                try {
+                    await this.processMandatoryDefensiveSubstitution(team, player, position, keepName);
+                    modal.remove();
+                    resolve();
+                } catch (error) {
+                    modal.querySelectorAll('button').forEach(b => { b.disabled = false; });
+                    this.showError(i18n.t('defensiveSubstitutionFailed') + error.message);
+                }
             });
         });
     }
@@ -8546,15 +8588,7 @@ class BaseballApp {
                     return;
                 }
 
-                const newPlayer = {
-                    name: name,
-                    team: team,
-                    position: null,
-                    battingOrder: playerToReplace.battingOrder,
-                    isActive: true,
-                    isBench: false,
-                    isStarter: false
-                };
+                const newPlayer = new Player(name, team, null, playerToReplace.battingOrder);
 
                 modal.remove();
                 this.showMandatoryPositionForReplacement(team, playerToReplace, newPlayer, resolve);
@@ -8584,21 +8618,53 @@ class BaseballApp {
 
         document.body.appendChild(modal);
 
-        document.querySelectorAll('.btn-position').forEach(btn => {
-            btn.addEventListener('click', () => {
+        modal.querySelectorAll('.btn-position').forEach(btn => {
+            btn.addEventListener('click', async () => {
                 const position = btn.dataset.position;
-                modal.remove();
-                this.processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, position);
-                resolve();
+                modal.querySelectorAll('button').forEach(b => { b.disabled = true; });
+                try {
+                    await this.processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, position);
+                    modal.remove();
+                    resolve();
+                } catch (error) {
+                    modal.querySelectorAll('button').forEach(b => { b.disabled = false; });
+                    this.showError(i18n.t('defensiveSubstitutionFailed') + error.message);
+                }
             });
         });
     }
 
-    processMandatoryDefensiveSubstitution(team, player, newPosition, keepName) {
+    async processMandatoryDefensiveSubstitution(team, player, newPosition, keepName) {
+        return this.withMandatoryDefensiveChange(team, () =>
+            this._processMandatoryDefensiveSubstitution(team, player, newPosition, keepName));
+    }
+
+    async withMandatoryDefensiveChange(team, change) {
+        const game = gameManager.currentGame;
+        const players = [...game.players[team]];
+        const states = players.map(p => JSON.parse(JSON.stringify(p)));
+        const history = [...game.substitutionHistory];
+        const pitcher = game.currentPitcher;
+        try {
+            return await change();
+        } catch (error) {
+            // Keep the pending modal retryable without duplicate players or history.
+            players.forEach((p, index) => Object.assign(p, states[index]));
+            game.players[team] = players;
+            game.substitutionHistory = history;
+            game.currentPitcher = pitcher;
+            throw error;
+        }
+    }
+
+    async _processMandatoryDefensiveSubstitution(team, player, newPosition, keepName) {
         player.position = newPosition;
         player.needsDefensiveSubstitution = false;
         player.isPinchHitter = false;
         player.isPinchRunner = false;
+        if (newPosition === 'P') {
+            gameManager.currentGame.currentPitcher = {playerId: player.id, name: player.name, position: 'P'};
+        }
 
         if (!gameManager.currentGame.substitutionHistory) {
             gameManager.currentGame.substitutionHistory = [];
@@ -8614,26 +8680,41 @@ class BaseballApp {
             timestamp: new Date().toISOString()
         });
 
-        gameManager.saveGame();
-        this.updateUI();
+        await gameManager.saveGame();
+        this.updateGameDisplay();
         this.showSuccess(`${player.name} を ${newPosition} に配置しました`);
     }
 
-    processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, newPosition) {
+    async processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, newPosition) {
+        return this.withMandatoryDefensiveChange(team, () =>
+            this._processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, newPosition));
+    }
+
+    async _processMandatoryDefensiveSubstitutionWithReplacement(team, playerToReplace, replacementPlayer, newPosition) {
+        if (!replacementPlayer.id) {
+            // The standard-mode form supplies a name, not a persisted Player.
+            const player = new Player(replacementPlayer.name, team, newPosition, playerToReplace.battingOrder);
+            player.id = await storage.savePlayer(player.toJSON());
+            Object.assign(replacementPlayer, player);
+        }
         playerToReplace.isActive = false;
-        playerToReplace.substitutedBy = replacementPlayer.id || Date.now();
+        playerToReplace.substitutedBy = replacementPlayer.id;
         playerToReplace.substitutedAt = new Date().toISOString();
         playerToReplace.needsDefensiveSubstitution = false;
 
-        if (!replacementPlayer.id) {
-            replacementPlayer.id = Date.now();
+        if (!gameManager.currentGame.players[team].some(p => p.id === replacementPlayer.id)) {
             gameManager.currentGame.players[team].push(replacementPlayer);
         }
 
         replacementPlayer.position = newPosition;
         replacementPlayer.battingOrder = playerToReplace.battingOrder;
         replacementPlayer.isActive = true;
+        replacementPlayer.isBench = false;
+        replacementPlayer.needsDefensiveSubstitution = false;
         replacementPlayer.enteredGameAt = new Date().toISOString();
+        if (newPosition === 'P') {
+            gameManager.currentGame.currentPitcher = {playerId: replacementPlayer.id, name: replacementPlayer.name, position: 'P'};
+        }
 
         if (!gameManager.currentGame.substitutionHistory) {
             gameManager.currentGame.substitutionHistory = [];
@@ -8649,8 +8730,8 @@ class BaseballApp {
             timestamp: new Date().toISOString()
         });
 
-        gameManager.saveGame();
-        this.updateUI();
+        await gameManager.saveGame();
+        this.updateGameDisplay();
         this.showSuccess(`守備交代: ${replacementPlayer.name} が ${playerToReplace.name} に代わって ${newPosition} に入りました`);
     }
 
@@ -9158,6 +9239,16 @@ class BaseballApp {
     }
 
     async recordBaserunningEvent(playType, runnerBase, runnerId) {
+        const game = gameManager.currentGame;
+        const team = game.isTopHalf ? 'away' : 'home';
+        const id = typeof runnerId === 'object' ? runnerId.playerId : runnerId;
+        const player = game.players[team].find(p => String(p.id) === String(id));
+        if (player && playType === 'steal_success') {
+            player.stats.stolenBases = (player.stats.stolenBases || 0) + 1;
+            if (runnerBase === 'third') {
+                gameManager.creditRunnerRun(runnerId, team);
+            }
+        }
         // 走者プレーイベントをデータベースに記録
         // 現在は簡易実装、後で詳細なログ機能を追加予定
         const event = {
@@ -9873,6 +9964,17 @@ class BaseballApp {
             return [base, isNewBatter ? { ...batterIdentity } :
                 (advancement.newRunnersBySourceBase && source ? oldRunners[source] : source)];
         }));
+
+        // Credit identified runners who scored, excluding explicitly recorded outs.
+        let remainingRuns = advancement.runsScored;
+        for (const base of ['third', 'second', 'first']) {
+            if (!oldRunners[base] || remainingRuns <= 0 || advancement.runnersOut?.includes(base)) continue;
+            const remains = Object.values(runnersAfter).some(r => r &&
+                (r === oldRunners[base] || (r.playerId != null && r.playerId === oldRunners[base]?.playerId)));
+            if (remains) continue;
+            gameManager.creditRunnerRun(oldRunners[base], battingTeam);
+            remainingRuns--;
+        }
 
         // 自責点計算
         const { earnedRunsScored, newEarnedStatus } = gameManager.calculateEarnedAdvancement(
@@ -12899,6 +13001,18 @@ class BaseballApp {
     }
 
     async undoLastPitchAction() {
+        if (gameManager.journalTopLabelType() === 'substitution') {
+            const team = gameManager.currentGame.isTopHalf ? 'away' : 'home';
+            const ids = gameManager.currentGame.players[team].map(p => p.id);
+            if (await gameManager.journalUndo()) {
+                const retained = new Set(gameManager.currentGame.players[team].map(p => p.id));
+                for (const id of ids.filter(id => !retained.has(id))) await storage.deleteData('players', id);
+                this.updateGameDisplay();
+                this.updatePitchDisplay();
+                this._updatePitchUndoBtn();
+            }
+            return;
+        }
         const history = this.pitchActionHistory;
         if (!history?.length) {
             this.showError('取り消せるプレーがありません');
@@ -13011,6 +13125,11 @@ class BaseballApp {
         }
 
         if (!btn) return;
+        if (gameManager.journalTopLabelType() === 'substitution') {
+            btn.disabled = false;
+            btn.textContent = i18n.t('undoPinchRunner');
+            return;
+        }
         const history = this.pitchActionHistory;
         if (!history?.length) {
             btn.disabled = true;
@@ -14059,7 +14178,7 @@ class BaseballApp {
             // 保存済みの成績は打席と結び付いていないことがあるので打席記録から集計する（保存はしない）
             gameManager.rebuildBatterStats(game.players, allInnings.flatMap(inning =>
                 (atBatsByInningId[inning.id] || []).map(atBat =>
-                    ({ ...atBat, team: inning.isTopHalf ? 'away' : 'home' }))));
+                    ({ ...atBat, team: inning.isTopHalf ? 'away' : 'home' }))), game.runnerScoringEvents);
 
             document.getElementById('gameDetailBody').innerHTML =
                 this._buildGameDetailHTML(game, allInnings, atBatsByInningId, pitchesByAtBatId);

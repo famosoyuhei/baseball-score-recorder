@@ -503,7 +503,7 @@ class GameManager {
         }
 
         // 選手名で保存された打席も数えられるよう、打者成績は打席記録から作り直す
-        this.rebuildBatterStats(this.currentGame.players, atBats);
+        this.rebuildBatterStats(this.currentGame.players, atBats, this.currentGame.runnerScoringEvents);
 
         // 保存済みの履歴ジャーナルがあれば読み込む（無い試合は空から開始）
         await this._journalLoadPersisted(gameId);
@@ -1338,12 +1338,27 @@ class GameManager {
     }
 
     // 打者成績を打席記録から作り直す。atBats には攻撃側の team が必要
-    rebuildBatterStats(playersByTeam, atBats) {
+    rebuildBatterStats(playersByTeam, atBats, runnerScoringEvents = []) {
         ['home', 'away'].forEach(team => {
             (playersByTeam[team] || []).forEach(player => this.resetBatterStats(player));
         });
         atBats.forEach(atBat => {
             this.applyBatterStats(this.findAtBatPlayer(playersByTeam[atBat.team] || [], atBat), atBat);
+        });
+        for (const event of runnerScoringEvents || []) {
+            const player = (playersByTeam[event.team] || []).find(p => p.id === event.playerId);
+            if (player?.stats) player.stats.runs = (player.stats.runs || 0) + 1;
+        }
+    }
+
+    creditRunnerRun(runner, team) {
+        // Never guess the identity of a legacy name-only runner.
+        const player = this.currentGame.players[team].find(p => runner?.playerId != null &&
+            String(p.id) === String(runner.playerId));
+        if (!player) return;
+        player.stats.runs = (player.stats.runs || 0) + 1;
+        (this.currentGame.runnerScoringEvents ||= []).push({
+            playerId: player.id, team, inningId: this.currentInning.id
         });
     }
 
@@ -1642,7 +1657,7 @@ class GameManager {
             const distribution = this._distributeInningRuns(stints, this.currentInning.runs);
             const earnedDist = this._distributeInningRuns(stints, inningEarnedRuns, 'earnedRunsAtEntry');
             for (const [pitcherId, runs] of Object.entries(distribution)) {
-                const pitcher = this.currentGame.players[pitchingTeam].find(p => p.id === pitcherId);
+                const pitcher = this.currentGame.players[pitchingTeam].find(p => String(p.id) === String(pitcherId));
                 if (pitcher && pitcher.stats) {
                     if (pitcher.stats.runsAllowed === undefined) pitcher.stats.runsAllowed = 0;
                     pitcher.stats.runsAllowed += runs;
@@ -3046,7 +3061,7 @@ class GameManager {
         }
 
         // 打者成績は進行中のイニングも含めて作り直す
-        this.rebuildBatterStats(this.currentGame.players, await this.getAllAtBats());
+        this.rebuildBatterStats(this.currentGame.players, await this.getAllAtBats(), this.currentGame.runnerScoringEvents);
 
         console.log('統計再計算完了');
     }

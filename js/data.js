@@ -148,6 +148,7 @@ class Game {
             umpires: this.umpires,
             gameRules: this.gameRules,
             substitutionHistory: this.substitutionHistory,
+            runnerScoringEvents: this.runnerScoringEvents || [],
             protestInfo: this.protestInfo,
             suspensionInfo: this.suspensionInfo,
             manualGameControl: this.manualGameControl,
