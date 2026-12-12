@@ -13253,6 +13253,8 @@ class BaseballApp {
         // リアルタイムUI更新: カウントドット表示
         // realtimeUI は const 宣言のため window.realtimeUI では参照できない
         realtimeUI.updateCountDots(summary.balls, summary.strikes, summary.outs);
+        // ベンチ記録の表示も内部カウントに追従させる（ベンチ以外では何もしない）
+        this.updateBenchDisplay();
 
         // 走者状況と現在打者表示
         this.updateRunnersStatusDisplay();
@@ -15717,8 +15719,8 @@ class BaseballApp {
         // カウント表示
         const benchCount = document.getElementById('benchCount');
         if (benchCount) {
-            const balls = '●'.repeat(gameManager.currentGame.balls) + '○'.repeat(3 - gameManager.currentGame.balls);
-            const strikes = '●'.repeat(gameManager.currentGame.strikes) + '○'.repeat(2 - gameManager.currentGame.strikes);
+            const balls = '●'.repeat(gameManager.currentGame.balls) + '○'.repeat(Math.max(0, 3 - gameManager.currentGame.balls));
+            const strikes = '●'.repeat(gameManager.currentGame.strikes) + '○'.repeat(Math.max(0, 2 - gameManager.currentGame.strikes));
             benchCount.textContent = `${balls}-${strikes}`;
         }
 
