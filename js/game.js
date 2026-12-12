@@ -824,6 +824,17 @@ class GameManager {
         }
 
         this.currentAtBat = null;
+        // 完了打席のカウントは finalCount に保存済み。試合本体も保存前にリセットする。
+        this.currentGame.balls = 0;
+        this.currentGame.strikes = 0;
+        // 得点・打席・投手成績をすべて反映してからサヨナラを判定する。
+        // addRuns 内では止めない（柵越え本塁打は全走者と打者の得点が有効）。
+        if (runs > 0 && this.currentGame.status === 'active' &&
+            !this.currentGame.isTopHalf &&
+            this.currentGame.currentInning >= (this.currentGame.gameRules.regulationInnings || 9) &&
+            this.currentGame.homeScore > this.currentGame.awayScore) {
+            await this.endHalfInning();
+        }
         await this.saveGame();
     }
 

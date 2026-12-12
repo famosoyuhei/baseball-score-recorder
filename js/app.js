@@ -9942,13 +9942,16 @@ class BaseballApp {
 
         // 3アウトチェック。recordAtBatResult() がアウトを加算しない経路ではここで半イニングを閉じる。
         if (outsAppliedByAdvancement &&
+            gameManager.currentGame.status === 'active' &&
             gameManager.currentGame.outs >= 3 &&
             gameManager.currentGame.isTopHalf === (battingTeam === 'away')) {
             await gameManager.endHalfInning();
         }
 
         // 打順進行。半イニング終了後でも、打っていたチームだけを進める。
-        gameManager.advanceBattingOrderForTeam(battingTeam);
+        if (gameManager.currentGame.status !== 'pending_confirm' || gameManager.currentGame.outs >= 3) {
+            gameManager.advanceBattingOrderForTeam(battingTeam);
+        }
 
         // 表示更新
         this.updateGameDisplay();
@@ -12881,6 +12884,7 @@ class BaseballApp {
     }
 
     prepareNextBatter() {
+        if (gameManager.currentGame?.status === 'pending_confirm') return;
         // カウントリセット
         gameManager.currentGame.balls = 0;
         gameManager.currentGame.strikes = 0;
@@ -13160,6 +13164,23 @@ class BaseballApp {
         if (!banner) return;
 
         const game = gameManager.currentGame;
+        const pending = game?.status === 'pending_confirm';
+        // 確定・取消はバナーから操作できる。記録フォームは確定待ち中のみロックする。
+        for (const id of ['gameContent', 'benchPitchControls']) {
+            const controls = document.getElementById(id);
+            if (controls) controls.inert = pending;
+        }
+        for (const id of ['recordPitch', 'recordAtBat']) {
+            const button = document.getElementById(id);
+            if (!button) continue;
+            if (pending && !button.disabled) {
+                button.dataset.gameEndLocked = 'true';
+                button.disabled = true;
+            } else if (!pending && button.dataset.gameEndLocked) {
+                button.disabled = false;
+                delete button.dataset.gameEndLocked;
+            }
+        }
         if (!game || game.status !== 'pending_confirm') {
             banner.classList.add('hidden');
             return;
