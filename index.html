@@ -260,6 +260,27 @@
                         </div>
                     </div>
 
+                    <div class="form-group">
+                        <label><input type="checkbox" id="partialStartEnabled"> <span data-i18n="partialStartEnabled">途中から記録する</span></label>
+                        <fieldset id="partialStartFields" class="modal--hidden">
+                            <legend data-i18n="partialStartFields">途中の状態</legend>
+                            <label><span data-i18n="partialInning">イニング</span> <input type="number" id="partialInningNo" min="1" max="99" value="1"></label>
+                            <label><select id="partialHalf"><option value="top" data-i18n="partialHalfTop">表</option><option value="bottom" data-i18n="partialHalfBottom">裏</option></select></label>
+                            <label><span data-i18n="partialOuts">アウト</span> <input type="number" id="partialOuts" min="0" max="2" value="0"></label>
+                            <label><span data-i18n="partialBalls">ボール</span> <input type="number" id="partialBalls" min="0" max="3" value="0"></label>
+                            <label><span data-i18n="partialStrikes">ストライク</span> <input type="number" id="partialStrikes" min="0" max="2" value="0"></label>
+                            <label><span data-i18n="partialAwayScore">アウェイ得点</span> <input type="number" id="partialAwayScore" min="0" value="0"></label>
+                            <label><span data-i18n="partialHomeScore">ホーム得点</span> <input type="number" id="partialHomeScore" min="0" value="0"></label>
+                            <div data-i18n="partialRunners">開始時の走者</div>
+                            <label><input type="checkbox" id="partialRunnerFirst"> <span data-i18n="partialRunnerFirst">一塁</span></label>
+                            <label><input type="checkbox" id="partialRunnerSecond"> <span data-i18n="partialRunnerSecond">二塁</span></label>
+                            <label><input type="checkbox" id="partialRunnerThird"> <span data-i18n="partialRunnerThird">三塁</span></label>
+                            <div data-i18n="partialBattingOrder">打順（不明は空欄）</div>
+                            <label><span>home</span> <input type="number" id="partialOrderHome" min="1" max="9"></label>
+                            <label><span>away</span> <input type="number" id="partialOrderAway" min="1" max="9"></label>
+                        </fieldset>
+                    </div>
+
                     <div class="button-group">
                         <button type="button" id="backToWelcome" class="secondary-btn" data-i18n="back">戻る</button>
                         <button type="submit" class="primary-btn" data-i18n="startGame">試合開始</button>

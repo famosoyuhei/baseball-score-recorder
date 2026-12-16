@@ -74,6 +74,11 @@ class BaseballApp {
             this.startNewGame();
         });
 
+        // 途中から記録する場合のみ、開始時の状態の入力欄を表示
+        document.getElementById('partialStartEnabled')?.addEventListener('change', (e) => {
+            document.getElementById('partialStartFields')?.classList.toggle('modal--hidden', !e.target.checked);
+        });
+
         // コールドゲームルール プリセット選択（セットアップ画面）
         document.querySelectorAll('#gameSetupForm .mercy-preset-btn').forEach(btn => {
             btn.addEventListener('click', () => this.onMercyPresetSelect(btn, 'setup'));
@@ -329,7 +334,14 @@ class BaseballApp {
         }
 
         try {
-            await gameManager.createNewGame(homeTeam, awayTeam, recordingLevel, playerDetailLevel, recordingMode);
+            if (document.getElementById('partialStartEnabled')?.checked) {
+                await gameManager.createPartialGame({
+                    homeTeam, awayTeam, recordingLevel, playerDetailLevel, recordingMode,
+                    ...this.readPartialStartSetup()
+                });
+            } else {
+                await gameManager.createNewGame(homeTeam, awayTeam, recordingLevel, playerDetailLevel, recordingMode);
+            }
 
             // コールドゲームルールを適用
             const mercyRule = this.getMercyRuleFromSetup();
@@ -362,6 +374,43 @@ class BaseballApp {
             console.error('試合開始エラー:', error);
             this.showError(i18n.t('gameStartError'));
         }
+    }
+
+    // 一覧から最終スコアを追記する。得点より低い値は game.js 側で拒否される
+    async saveReportedFinalFromList(gameId, awayValue, homeValue) {
+        try {
+            await gameManager.loadGame(gameId);
+            await gameManager.appendReportedFinal(Number(awayValue), Number(homeValue));
+            this.showSuccess(i18n.t('finalScoreSaved'));
+            await this.loadGamesList();
+        } catch (error) {
+            console.error('最終スコア追記エラー:', error);
+            this.showError(i18n.t('finalScoreLower'));
+        }
+    }
+
+    // 途中開始の入力欄を読む。空欄の打順は null（不明）
+    readPartialStartSetup() {
+        const num = id => Number(document.getElementById(id)?.value);
+        const order = id => {
+            const v = document.getElementById(id)?.value;
+            return v === '' || v == null ? null : Number(v);
+        };
+        const checked = id => !!document.getElementById(id)?.checked;
+        return {
+            inning: num('partialInningNo'),
+            isTopHalf: document.getElementById('partialHalf')?.value !== 'bottom',
+            outs: num('partialOuts'),
+            balls: num('partialBalls'),
+            strikes: num('partialStrikes'),
+            score: { away: num('partialAwayScore'), home: num('partialHomeScore') },
+            runners: {
+                first: checked('partialRunnerFirst'),
+                second: checked('partialRunnerSecond'),
+                third: checked('partialRunnerThird')
+            },
+            battingOrder: { home: order('partialOrderHome'), away: order('partialOrderAway') }
+        };
     }
 
     setupGameScreen() {
@@ -1222,9 +1271,11 @@ class BaseballApp {
             }
         }
 
+        // 途中開始の試合は v2 形式（旧アプリは format 文字列で拒否する）。通常の試合は従来形式のまま。
+        const isPartial = game.recordingCoverage?.kind === 'partial';
         return {
-            format: 'baseball-score-game-export',
-            formatVersion: 1,
+            format: isPartial ? 'baseball-score-game-export-v2' : 'baseball-score-game-export',
+            formatVersion: isPartial ? 2 : 1,
             exportedAt: new Date().toISOString(),
             app: {
                 name: 'Baseball Score Recorder',
@@ -1752,8 +1803,10 @@ class BaseballApp {
             if (!file) return;
             const text = await file.text();
             const bundle = JSON.parse(text);
-            if (!bundle || bundle.format !== 'baseball-score-game-export' || !bundle.game) {
-                throw new Error('Invalid backup file');
+            // 保存前に形式を検証する（不正な入力では何も登録しない）
+            const problem = this.validateBackupBundle(bundle);
+            if (problem) {
+                throw new Error(`Invalid backup file: ${problem}`);
             }
             const importedGameId = await this.importSavedGameBackupBundle(bundle);
             this.showSuccess(i18n.t('importBackupDone'));
@@ -1763,6 +1816,30 @@ class BaseballApp {
             this.showError(i18n.t('importBackupError'));
             return null;
         }
+    }
+
+    // 復元可能な形式かを返す。問題がなければ null
+    validateBackupBundle(bundle) {
+        if (!bundle || typeof bundle !== 'object' || !bundle.game || typeof bundle.game !== 'object') {
+            return 'missing game';
+        }
+        const partial = bundle.game.recordingCoverage;
+        const isPartial = partial?.kind === 'partial';
+        if (bundle.format === 'baseball-score-game-export') {
+            if (bundle.formatVersion !== 1 && bundle.formatVersion !== undefined) return 'unsupported version';
+            if (isPartial) return 'partial game in v1 format';
+        } else if (bundle.format === 'baseball-score-game-export-v2') {
+            if (bundle.formatVersion !== 2) return 'unsupported version';
+            if (!isPartial || !partial.knownStart || typeof partial.knownStart !== 'object') {
+                return 'missing start state';
+            }
+        } else {
+            return 'unknown format';
+        }
+        for (const key of ['innings', 'atBats', 'pitches']) {
+            if (bundle[key] !== undefined && !Array.isArray(bundle[key])) return `${key} is not an array`;
+        }
+        return null;
     }
 
     async importSavedGameBackupBundle(bundle) {
@@ -2409,6 +2486,11 @@ class BaseballApp {
                 runsAtEntry: inning.runs || 0,
                 earnedRunsAtEntry: inning.earnedRuns || 0
             }];
+            inning.pitcherId = pitcher.id;
+            await storage.saveInning(inning.toJSON());
+        } else if (game.recordingCoverage?.kind === 'partial' && inning.pitcherStints[0].pitcherId == null) {
+            // 途中開始: 登録された現投手を開始時点の投手として扱う（前走者の失点は除外済み）
+            inning.pitcherStints[0].pitcherId = pitcher.id;
             inning.pitcherId = pitcher.id;
             await storage.saveInning(inning.toJSON());
         }
@@ -13878,7 +13960,15 @@ class BaseballApp {
                     <span class="game-date">${new Date(game.date).toLocaleDateString()}</span>
                 </div>
                 <div class="game-teams">
-                    <strong>${this.escapeHtml(game.awayTeam || '?')} ${game.awayScore ?? '0'} - ${game.homeScore ?? '0'} ${this.escapeHtml(game.homeTeam || '?')}</strong>
+                    <strong>${this.escapeHtml(game.awayTeam || '?')} ${(game.recordingCoverage?.reportedFinal ?? game).awayScore ?? '0'} - ${(game.recordingCoverage?.reportedFinal ?? game).homeScore ?? '0'} ${this.escapeHtml(game.homeTeam || '?')}</strong>${game.recordingCoverage?.kind === 'partial' ? `
+                    <div class="final-score-editor">
+                        <span>${i18n.t('finalScoreTitle')}</span>
+                        <input type="number" class="final-away" min="0" value="${game.recordingCoverage.reportedFinal?.awayScore ?? game.awayScore ?? 0}">
+                        -
+                        <input type="number" class="final-home" min="0" value="${game.recordingCoverage.reportedFinal?.homeScore ?? game.homeScore ?? 0}">
+                        <button type="button" class="secondary-btn append-final-btn" data-game-id="${game.id}">${i18n.t('finalScoreSave')}</button>
+                        ${game.recordingCoverage.leftAt ? `<small>${i18n.t('finalScoreDetail')}: ${game.recordingCoverage.leftAt.awayScore} - ${game.recordingCoverage.leftAt.homeScore}</small>` : ''}
+                    </div>` : ''}
                 </div>
                 ${progressHtml}
                 <div class="game-classification-editor">
@@ -14099,6 +14189,16 @@ class BaseballApp {
                     await this.exportSavedGameBackup(parseInt(e.target.dataset.gameId));
                 });
             });
+            container.querySelectorAll('.append-final-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const editor = e.target.closest('.final-score-editor');
+                    await this.saveReportedFinalFromList(
+                        parseInt(e.target.dataset.gameId),
+                        editor.querySelector('.final-away').value,
+                        editor.querySelector('.final-home').value
+                    );
+                });
+            });
             container.querySelectorAll('.save-classification-btn').forEach(btn => {
                 btn.addEventListener('click', async (e) => {
                     const button = e.target;
@@ -14198,8 +14298,23 @@ class BaseballApp {
         }
     }
 
+    // 途中開始の試合: 開始状態・離席時スコア・最終スコア（結果のみ確認）を区別して表示する
+    _buildPartialCoverageNotice(game) {
+        const cov = game.recordingCoverage;
+        if (!cov || cov.kind !== 'partial') return '';
+        const k = cov.knownStart || {};
+        const score = s => `${s.awayScore} - ${s.homeScore}`;
+        const lines = [
+            `<p>${this.escapeHtml(i18n.t('partialStartNotice'))}: ${k.inning ?? ''}${k.isTopHalf ? '回表' : '回裏'} ${k.outs ?? 0}${this.escapeHtml(i18n.t('outsUnit') || 'アウト')} / ${(k.score?.away ?? 0)} - ${(k.score?.home ?? 0)}</p>`
+        ];
+        if (cov.leftAt) lines.push(`<p>${this.escapeHtml(i18n.t('finalScoreLeftAt'))}: ${score(cov.leftAt)}</p>`);
+        if (cov.reportedFinal) lines.push(`<p>${this.escapeHtml(i18n.t('finalScoreReported'))}: ${score(cov.reportedFinal)}（${this.escapeHtml(i18n.t('finalScoreResultOnly'))}）</p>`);
+        lines.push(`<p>${this.escapeHtml(i18n.t('partialDecisionUndetermined'))}</p>`);
+        return `<div class="partial-coverage-notice">${lines.join('')}</div>`;
+    }
+
     _buildGameDetailHTML(game, innings, atBatsByInningId, pitchesByAtBatId) {
-        let html = this._buildScoreboard(game, innings);
+        let html = this._buildPartialCoverageNotice(game) + this._buildScoreboard(game, innings);
         if (game.recordingLevel === 'batter' || game.recordingLevel === 'pitch') {
             html += this._buildBattingTables(game, innings, atBatsByInningId, pitchesByAtBatId);
             html += this._buildPitcherSummary(game, innings, atBatsByInningId, pitchesByAtBatId);
@@ -15837,6 +15952,8 @@ class BaseballApp {
         if (!gameManager.currentGame) return;
 
         const team = gameManager.currentGame.isTopHalf ? 'away' : 'home';
+        // 途中開始で打順が不明な場合は進めない
+        if (gameManager.currentBattingOrder[team] == null) return;
         gameManager.currentBattingOrder[team]++;
 
         // 9番の次は1番に戻る

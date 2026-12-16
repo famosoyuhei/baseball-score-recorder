@@ -70,9 +70,15 @@ class GameManager {
 
     _journalRestoreState(state) {
         if (!state) return;
+        // 最終スコアの追記と離席時の記録は打席の取り消しで消さない
+        const keepCov = this.currentGame?.recordingCoverage;
 
         if (state.game) {
             const game = Game.fromJSON(this._journalClone(state.game));
+            if (keepCov && game.recordingCoverage) {
+                game.recordingCoverage.reportedFinal = keepCov.reportedFinal ?? null;
+                game.recordingCoverage.leftAt = keepCov.leftAt ?? null;
+            }
             // fromJSON の正規化（classification への folderName 補完など）で
             // スナップショットと異なる形にならないよう、そのままの値を戻す
             if (state.game.classification) {
@@ -446,6 +452,139 @@ class GameManager {
         }
     }
 
+    /**
+     * 途中から記録する試合を作る。開始前の走者・投手・打者は「不明」として扱い、
+     * 開始前の投球・イニング・個人成績は作らない。開始時点の 0 球の打席だけを作る。
+     */
+    async createPartialGame(spec) {
+        const s = this._validatePartialSpec(spec);
+        const battingOrder = { home: s.battingOrder.home, away: s.battingOrder.away };
+
+        this.currentGame = new Game(s.homeTeam, s.awayTeam, s.recordingLevel, s.playerDetailLevel, s.recordingMode);
+        this.currentGame.recordingCoverage = {
+            kind: 'partial',
+            startBattingOrder: { ...battingOrder },
+            knownStart: {
+                inning: s.inning,
+                isTopHalf: s.isTopHalf,
+                outs: s.outs,
+                balls: s.balls,
+                strikes: s.strikes,
+                score: { away: s.score.away, home: s.score.home },
+                runners: { first: s.runners.first, second: s.runners.second, third: s.runners.third },
+                batter: { playerId: null, battingOrder: null },
+                battingOrder: { ...battingOrder },
+                startedAt: new Date().toISOString()
+            },
+            reportedFinal: null,
+            leftAt: null
+        };
+        this.currentGame.awayScore = s.score.away;
+        this.currentGame.homeScore = s.score.home;
+        this.currentGame.currentInning = s.inning;
+        this.currentGame.isTopHalf = s.isTopHalf;
+
+        this.currentGame.id = await storage.saveGame(this.currentGame.toJSON());
+        this._journalReset();
+
+        // 開始イニングは開始時点から。投手は不明のため第一スティントは pitcherId null（失点は誰にも付けない）
+        await this.startInning(s.inning, s.isTopHalf);
+        this.currentInning.pitcherStints = [{
+            pitcherId: null, runnersInherited: 0, runsAtEntry: 0, earnedRunsAtEntry: 0
+        }];
+        this.currentInning.pitcherId = null;
+        this.currentGame.currentPitcher = null;
+        this.currentGame.outs = s.outs;
+
+        // 開始前から塁にいた走者は身元と責任投手が不明。自責点にもしない。
+        for (const base of ['first', 'second', 'third']) {
+            if (!s.runners[base]) continue;
+            this.currentGame.runnersOnBase[base] = { name: '', battingOrder: null, playerId: null, unknownOrigin: true };
+            this.currentGame.runnersEarnedStatus[base] = false;
+            this.currentGame.runnersResponsiblePitcher[base] = 'unknown';
+        }
+        this.currentBattingOrder = { home: battingOrder.home, away: battingOrder.away };
+
+        // 0 球の打席（不明打者）。打順が分かれば打順番号は保持するが、選手には紐付けない。
+        const battingTeam = s.isTopHalf ? 'away' : 'home';
+        await this._startAtBatImpl(null, battingOrder[battingTeam]);
+        this.currentGame.balls = s.balls;
+        this.currentGame.strikes = s.strikes;
+        this.currentAtBat.gameStateBefore.balls = s.balls;
+        this.currentAtBat.gameStateBefore.strikes = s.strikes;
+        await storage.saveAtBat(this.currentAtBat.toJSON());
+        await this.saveGame();
+        return this.currentGame;
+    }
+
+    _validatePartialSpec(spec) {
+        const isInt = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+        const order = v => v === null || v === undefined || v === '' ? null : Number(v);
+        if (!spec || typeof spec !== 'object') throw new Error('invalid partial spec');
+        const s = {
+            homeTeam: String(spec.homeTeam ?? ''),
+            awayTeam: String(spec.awayTeam ?? ''),
+            recordingLevel: spec.recordingLevel,
+            playerDetailLevel: spec.playerDetailLevel,
+            recordingMode: spec.recordingMode,
+            inning: spec.inning,
+            isTopHalf: !!spec.isTopHalf,
+            outs: spec.outs,
+            balls: spec.balls,
+            strikes: spec.strikes,
+            score: { away: spec.score?.away, home: spec.score?.home },
+            runners: {
+                first: !!spec.runners?.first, second: !!spec.runners?.second, third: !!spec.runners?.third
+            },
+            battingOrder: {
+                home: order(spec.battingOrder?.home), away: order(spec.battingOrder?.away)
+            }
+        };
+        if (!isInt(s.inning, 1, 99)) throw new Error('invalid inning');
+        if (!isInt(s.outs, 0, 2) || !isInt(s.balls, 0, 3) || !isInt(s.strikes, 0, 2)) throw new Error('invalid count');
+        if (!isInt(s.score.away, 0, 999) || !isInt(s.score.home, 0, 999)) throw new Error('invalid score');
+        for (const team of ['home', 'away']) {
+            const v = s.battingOrder[team];
+            if (v !== null && !isInt(v, 1, 9)) throw new Error('invalid batting order');
+        }
+        return s;
+    }
+
+    /**
+     * 離席後に確定した最終スコアを追記する。途中経過・打席・イニング・個人成績は変えない。
+     * 最初の追記時点の試合状態を leftAt として残す。
+     */
+    async appendReportedFinal(awayScore, homeScore) {
+        const game = this.currentGame;
+        const cov = game?.recordingCoverage;
+        if (!cov || cov.kind !== 'partial') throw new Error('途中開始の試合ではありません');
+        const isInt = v => Number.isInteger(v) && v >= 0 && v <= 999;
+        if (!isInt(awayScore) || !isInt(homeScore)) throw new Error('invalid final score');
+
+        const minAway = Math.max(game.awayScore, cov.leftAt?.awayScore ?? 0);
+        const minHome = Math.max(game.homeScore, cov.leftAt?.homeScore ?? 0);
+        if (awayScore < minAway || homeScore < minHome) {
+            throw new Error('final score is lower than the score already recorded');
+        }
+
+        const now = new Date().toISOString();
+        if (!cov.leftAt) {
+            cov.leftAt = {
+                awayScore: game.awayScore,
+                homeScore: game.homeScore,
+                inning: game.currentInning,
+                isTopHalf: game.isTopHalf,
+                outs: game.outs,
+                balls: game.balls,
+                strikes: game.strikes,
+                recordedAt: now
+            };
+        }
+        cov.reportedFinal = { awayScore, homeScore, reportedAt: now };
+        await storage.saveGame(game.toJSON());
+        return cov.reportedFinal;
+    }
+
     async loadGame(gameId) {
         const gameData = await storage.loadGame(gameId);
         if (!gameData) {
@@ -476,12 +615,19 @@ class GameManager {
             inning.inning === this.currentGame.currentInning &&
             inning.isTopHalf === this.currentGame.isTopHalf) || null;
         this.currentAtBat = null;
-        this.currentBattingOrder = { home: 1, away: 1 };
+        // 途中開始の試合は開始時の打順（不明は null）を起点にする。推測で 1 に戻さない。
+        const startOrder = this.currentGame.recordingCoverage?.kind === 'partial'
+            ? this.currentGame.recordingCoverage.startBattingOrder
+            : null;
+        this.currentBattingOrder = startOrder
+            ? { home: startOrder.home ?? null, away: startOrder.away ?? null }
+            : { home: 1, away: 1 };
         const orderedAtBats = [...atBats].sort((a, b) => a.id - b.id);
         for (const atBat of orderedAtBats) {
             const continues = atBat.result === 'obstruction' && !atBat.endTime;
+            const order = atBat.battingOrder;
             this.currentBattingOrder[atBat.team] = atBat.result && !atBat.interrupted && !continues
-                ? (atBat.battingOrder % 9) + 1 : atBat.battingOrder;
+                ? (order == null ? null : (order % 9) + 1) : (order ?? null);
         }
         const activeAtBat = orderedAtBats.findLast(atBat =>
             atBat.inningId === this.currentInning?.id &&
@@ -804,6 +950,7 @@ class GameManager {
         await storage.saveAtBat(this.currentAtBat.toJSON());
 
         this.updateInningStats(result, runs, earnedRuns !== null ? earnedRuns : runs);
+        this._countUnknownOriginRunsScored(result, options);
         this.updatePlayerStats(this.currentAtBat);
         this.updatePitcherStats(result, options.outsOnPlay);
 
@@ -836,6 +983,24 @@ class GameManager {
             await this.endHalfInning();
         }
         await this.saveGame();
+    }
+
+    // 途中開始の前走者（身元・責任投手が不明）が今回の打席で生還した数を数える。
+    // 塁から消えた前走者のうち、アウトになった分（打者以外のアウト）を除いたものを生還とみなす。
+    _countUnknownOriginRunsScored(result, options = {}) {
+        const count = runners => ['first', 'second', 'third'].filter(b => runners?.[b]?.unknownOrigin).length;
+        const vanished = count(this.currentAtBat?.runnersBeforePlay) - count(this.currentGame.runnersOnBase);
+        if (vanished <= 0 || !this.currentInning) return;
+        let outsAdded = 0;
+        if (!options.outsAlreadyApplied && this.isOutResult(result)) {
+            outsAdded = result.includes('double_play') ? 2 : result.includes('triple_play') ? 3 : 1;
+        }
+        const runnerOuts = Math.max(0, outsAdded - (this.isOutResult(result) ? 1 : 0));
+        const inningUnattributed = (this.currentInning.runs || 0) - (this.currentInning.unknownOriginRuns || 0);
+        const scored = Math.min(vanished - runnerOuts, inningUnattributed);
+        if (scored > 0) {
+            this.currentInning.unknownOriginRuns = (this.currentInning.unknownOriginRuns || 0) + scored;
+        }
     }
 
     recordWalk() {
@@ -1284,6 +1449,8 @@ class GameManager {
      */
     findAtBatPlayer(players, atBat) {
         const { playerId, battingOrder } = atBat;
+        // 不明打者（途中開始）は誰にも紐付けない。id 未保存の選手と null が一致しないようにする
+        if (playerId == null) return null;
         const byId = players.find(p => p.id === playerId);
         if (byId || typeof playerId !== 'string') return byId || null;
 
@@ -1431,7 +1598,8 @@ class GameManager {
             pitcherId: newPitcherId,
             runnersInherited: runnersCount,
             runsAtEntry: this.currentInning.runs,
-            earnedRunsAtEntry: this.currentInning.earnedRuns ?? 0
+            earnedRunsAtEntry: this.currentInning.earnedRuns ?? 0,
+            unknownRunsAtEntry: this.currentInning.unknownOriginRuns || 0
         });
     }
 
@@ -1443,6 +1611,16 @@ class GameManager {
      * @param {number} totalRuns イニング総失点
      * @returns {Object} { pitcherId: runs, ... }
      */
+    // 途中開始の前走者が生還した分は投手の失点から除く（区間ごとの値も差し引く）
+    _attributableStints(inning) {
+        return {
+            stints: (inning?.pitcherStints || []).map(s => ({
+                ...s,
+                runsAtEntry: (s.runsAtEntry ?? 0) - (s.unknownRunsAtEntry || 0)
+            }))
+        };
+    }
+
     _distributeInningRuns(stints, totalRuns, atEntryKey = 'runsAtEntry') {
         if (!stints || stints.length === 0) return {};
         if (stints.length === 1) {
@@ -1651,10 +1829,10 @@ class GameManager {
 
         // 投手に失点を記録（責任走者ルールに基づき複数投手に配分）
         const pitchingTeam = this.currentInning.isTopHalf ? 'home' : 'away';
-        const stints = this.currentInning.pitcherStints;
+        const stints = this._attributableStints(this.currentInning).stints;
         const inningEarnedRuns = this.currentInning.earnedRuns ?? 0;
         if (stints && stints.length > 0) {
-            const distribution = this._distributeInningRuns(stints, this.currentInning.runs);
+            const distribution = this._distributeInningRuns(stints, this.currentInning.runs - (this.currentInning.unknownOriginRuns || 0));
             const earnedDist = this._distributeInningRuns(stints, inningEarnedRuns, 'earnedRunsAtEntry');
             for (const [pitcherId, runs] of Object.entries(distribution)) {
                 const pitcher = this.currentGame.players[pitchingTeam].find(p => String(p.id) === String(pitcherId));
@@ -1923,6 +2101,10 @@ class GameManager {
 
         const finalStatus = game.pendingFinalStatus ||
             (game.homeScore === game.awayScore ? 'draw' : 'completed');
+        // 途中開始の試合は投手成績を確定できないため、判定画面を出さず未確定のままにする
+        if (game.recordingCoverage?.kind === 'partial') {
+            return { finalStatus, requiresSelection: false, undetermined: true };
+        }
         if (finalStatus !== 'completed') {
             return { finalStatus, requiresSelection: false };
         }
@@ -2040,10 +2222,10 @@ class GameManager {
 
         // 投手統計を逆算（pitcherStints があれば）
         const pitchingTeam = this.currentInning.isTopHalf ? 'home' : 'away';
-        const stints = this.currentInning.pitcherStints;
+        const stints = this._attributableStints(this.currentInning).stints;
         const snapEarned = snap.earnedRuns ?? 0;
         if (stints && stints.length > 0) {
-            const distribution = this._distributeInningRuns(stints, snap.runs);
+            const distribution = this._distributeInningRuns(stints, snap.runs - (this.currentInning.unknownOriginRuns || 0));
             const earnedDist   = this._distributeInningRuns(stints, snapEarned, 'earnedRunsAtEntry');
             for (const [pitcherId, runs] of Object.entries(distribution)) {
                 const pitcher = this.currentGame.players[pitchingTeam].find(p => p.id === pitcherId);
@@ -2365,6 +2547,15 @@ class GameManager {
         const team = this.currentGame.isTopHalf ? 'away' : 'home';
         const battingOrder = this.currentBattingOrder[team];
 
+        // 途中開始の不明打者の打席中は、打順番号が同じ登録選手に読み替えない
+        if (this.currentAtBat && this.currentAtBat.playerId == null) {
+            return { id: null, battingOrder: this.currentAtBat.battingOrder ?? null, name: '?', team, position: null, unknownBatter: true };
+        }
+        // 途中開始で打順が不明な場合は、登録選手の打順と取り違えない
+        if (battingOrder == null) {
+            return { id: null, battingOrder: null, name: '?', team, position: null, unknownOrder: true };
+        }
+
         console.log('getCurrentBatter - team:', team, 'battingOrder:', battingOrder);
         console.log('getCurrentBatter - available players:', this.currentGame.players[team]);
 
@@ -2403,6 +2594,7 @@ class GameManager {
 
     advanceBattingOrderForTeam(team) {
         if (!this.currentGame || !['home', 'away'].includes(team)) return;
+        if (this.currentBattingOrder[team] == null) return; // 不明の打順は進めない
 
         this.currentBattingOrder[team] = (this.currentBattingOrder[team] % 9) + 1;
     }
@@ -3032,10 +3224,10 @@ class GameManager {
             }
 
             // イニング終了時の投手失点を再計算（責任走者ルール）
-            const stints = inning.pitcherStints;
+            const stints = this._attributableStints(inning).stints;
             const inningEarned = inning.earnedRuns ?? 0;
             if (stints && stints.length > 0) {
-                const distribution = this._distributeInningRuns(stints, inning.runs);
+                const distribution = this._distributeInningRuns(stints, inning.runs - (inning.unknownOriginRuns || 0));
                 const earnedDist   = this._distributeInningRuns(stints, inningEarned, 'earnedRunsAtEntry');
                 for (const [pitcherId, runs] of Object.entries(distribution)) {
                     const pitcher = this._findPlayerById(pitcherId);

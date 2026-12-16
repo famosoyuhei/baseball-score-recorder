@@ -155,7 +155,8 @@ class Game {
             ruleCompliance: this.ruleCompliance,
             pitchingDecisions: this.pitchingDecisions,
             classification: this.classification,
-            youtubeSimulation: this.youtubeSimulation
+            youtubeSimulation: this.youtubeSimulation,
+            recordingCoverage: this.recordingCoverage ?? null
         };
     }
 
@@ -320,7 +321,8 @@ class Inning {
             pitcherId: this.pitcherId,
             pitcherStints: this.pitcherStints,
             earnedRuns: this.earnedRuns ?? 0,
-            virtualOuts: this.virtualOuts ?? 0
+            virtualOuts: this.virtualOuts ?? 0,
+            unknownOriginRuns: this.unknownOriginRuns ?? 0
         };
     }
 
