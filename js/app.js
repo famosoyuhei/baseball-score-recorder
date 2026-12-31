@@ -248,7 +248,9 @@ class BaseballApp {
                 }
 
                 // 名前が打順番号と同じ（未登録の場合）は、番号のみ表示
-                const displayText = cleanName === String(batter.battingOrder)
+                const displayText = batter.unknownBatter
+                    ? i18n.t('partialBatterUnknownName')
+                    : cleanName === String(batter.battingOrder)
                     ? `${batter.battingOrder}${suffix}`
                     : `${batter.battingOrder}${suffix} ${cleanName}`;
 
@@ -8945,6 +8947,7 @@ class BaseballApp {
                         <button class="pitch-result-btn" data-result="hit" data-i18n="pitch_hit">フェア（打球）</button>
                         <button class="pitch-result-btn" data-result="hit_by_pitch" data-i18n="pitch_hit_by_pitch">死球</button>
                     </div>
+                    <button type="button" id="recordIntentionalWalk" class="secondary-btn" data-i18n="intentionalWalkButton">${i18n.t('intentionalWalkButton')}</button>
                 </div>
 
                 <div class="baserunning-section" id="baserunningSection" hidden>
@@ -9004,6 +9007,37 @@ class BaseballApp {
             </div>
         `;
 
+        if (gameManager.currentGame.recordingMode === 'bench') {
+            const ui = container.querySelector('.pitch-interface');
+            ui.classList.add('bench-pitch-focus');
+            const stage = document.createElement('p');
+            stage.className = 'bench-pitch-next';
+            stage.setAttribute('role', 'status');
+            // Keep the current action above the controls it describes.
+            const pitch = ui.querySelector('.pitch-result-section');
+            pitch.before(stage);
+            const runners = ui.querySelector('#baserunningSection');
+            const primary = ui.querySelector('.pitch-controls');
+            runners.before(primary);
+            primary.append(ui.querySelector('#undoLastAtBatBtn'));
+            const completion = ui.querySelector('.at-bat-completion');
+            stage.after(completion);
+            // Pitch-mode RBI are calculated from plays, not read from the legacy input.
+            completion.querySelector('label[for="atBatRbis"]').parentElement.hidden = true;
+            const note = document.createElement('details');
+            note.className = 'bench-pitch-note';
+            const noteTitle = document.createElement('summary');
+            noteTitle.dataset.i18n = 'resultDetail';
+            noteTitle.textContent = i18n.t('resultDetail');
+            note.append(noteTitle, completion.querySelector('.result-details'));
+            completion.append(note);
+            const runnerDetails = document.createElement('details');
+            const runnerSummary = document.createElement('summary');
+            runnerSummary.dataset.i18n = 'runner_play_category';
+            runnerSummary.textContent = i18n.t('runner_play_category');
+            runnerDetails.append(runnerSummary, runners.querySelector('.baserunning-controls'));
+            runners.replaceChildren(runnerDetails);
+        }
         this.setupPitchEventListeners();
         this.updatePitchDisplay();
     }
@@ -9026,11 +9060,16 @@ class BaseballApp {
             btn.addEventListener('click', () => {
                 pitchResultButtons.forEach(b => b.classList.remove('selected'));
                 btn.classList.add('selected');
+                this._updateBenchPitchFocus();
             });
         });
 
         document.getElementById('recordPitch').addEventListener('click', () => {
             this.recordPitchData();
+        });
+
+        document.getElementById('recordIntentionalWalk').addEventListener('click', () => {
+            this.recordIntentionalWalk();
         });
 
         document.getElementById('undoLastPitch').addEventListener('click', () => {
@@ -9080,8 +9119,8 @@ class BaseballApp {
             display.innerHTML = `
                 <div class="batter-info">
                     <span class="team">${teamName}</span>
-                    <span class="order">${batter.battingOrder}${i18n.t('battingOrderSuffix')}</span>
-                    <span class="name">${batter.name}${positionText}</span>
+                    ${batter.battingOrder == null ? '' : `<span class="order">${batter.battingOrder}${i18n.t('battingOrderSuffix')}</span>`}
+                    <span class="name">${this.escapeHtml(batter.unknownBatter ? i18n.t('partialBatterUnknownName') : batter.name)}${positionText}</span>
                 </div>
             `;
         }
@@ -9098,6 +9137,61 @@ class BaseballApp {
         // 走者プレーセクション更新
         this.updateBaserunningSection();
         this._updatePitchUndoBtn();
+        this._updateBenchPitchFocus();
+    }
+
+    _benchPitchResultChoices() {
+        if (!document.querySelector('.bench-pitch-focus')) return null;
+        const game = gameManager.currentGame;
+        const pitches = gameManager.currentAtBat?.pitches;
+        if (!game || game.recordingMode !== 'bench' || !pitches?.length) return null;
+        const result = pitches[pitches.length - 1].result;
+        if (game.balls >= 4) return ['walk', 'intentional_walk'];
+        if (game.strikes >= 3) {
+            if (result === 'strike_looking') return ['strikeout', 'strikeout_looking'];
+            if (result === 'strike_swinging') {
+                return this.filterDroppedThirdStrike(['strikeout', 'strikeout_swinging', 'strikeout_passed_ball']);
+            }
+            if (result === 'foul_bunt') return ['strikeout', 'strikeout_bunt'];
+            return ['strikeout'];
+        }
+        if (result === 'hit') return this.getFairBallResults();
+        return null;
+    }
+
+    _updateBenchPitchFocus() {
+        const ui = document.querySelector('.bench-pitch-focus');
+        const game = gameManager.currentGame;
+        if (!ui || !game || game.recordingMode !== 'bench') return;
+        const deadBanner = document.getElementById('ballDeadBanner');
+        const dead = deadBanner && !deadBanner.classList.contains('ball-dead-banner--hidden');
+        const result = this._benchPitchResultChoices();
+        const phase = game.status !== 'active' ? 'end' : dead ? 'resume' : result ? 'result' : 'pitch';
+        const phaseChanged = ui.dataset.pitchPhase !== phase;
+        ui.dataset.pitchPhase = phase;
+        if (phaseChanged && phase !== 'result') ui.querySelector('.bench-pitch-note').open = false;
+        const stage = ui.querySelector('.bench-pitch-next');
+        const key = phase === 'result' ? 'benchPitchNextResult' : 'benchPitchNextPitch';
+        if (stage.dataset.i18n !== key) stage.dataset.i18n = key;
+        const label = i18n.t(key);
+        if (stage.textContent !== label) stage.textContent = label;
+        ui.querySelector('#recordPitch').disabled = phase !== 'pitch' || !ui.querySelector('.pitch-result-btn.selected');
+        ui.querySelector('#completeAtBat').disabled = phase !== 'result' || !ui.querySelector('.at-bat-result-btn.selected');
+        if (phaseChanged && ['pitch', 'result', 'resume'].includes(phase)) {
+            const target = phase === 'resume' ? deadBanner : stage;
+            requestAnimationFrame(() => {
+                if (ui.dataset.pitchPhase !== phase || !target?.isConnected || !ui.getClientRects().length) return;
+                // Do not let the sticky scoreboard cover the next action on narrow screens.
+                const header = document.getElementById('gameHeader');
+                const sticky = header && getComputedStyle(header).position === 'sticky';
+                const topGap = sticky ? Math.ceil(header.getBoundingClientRect().height) + 12 : 12;
+                target.style.scrollMarginTop = topGap + 'px';
+                const rect = target.getBoundingClientRect();
+                if (rect.top < topGap || rect.top > window.innerHeight - 210) {
+                    target.scrollIntoView({ block: 'start', behavior: 'instant' });
+                }
+            });
+        }
     }
 
     updateBaserunningSection() {
@@ -9365,6 +9459,12 @@ class BaseballApp {
         const container = document.getElementById('atBatResultButtons');
         if (!container) return;
 
+        if (container.closest('.bench-pitch-focus')) {
+            const resultChoices = this._benchPitchResultChoices();
+            if (resultChoices) this.updateAtBatResultButtonsFiltered(resultChoices);
+            else if (container.childElementCount) container.replaceChildren();
+            return;
+        }
         const availableResults = gameManager.getAvailableAtBatResults();
 
         container.innerHTML = availableResults.map(result => {
@@ -10555,6 +10655,7 @@ class BaseballApp {
         if (banner) {
             banner.classList.remove('ball-dead-banner--hidden');
         }
+        this._updateBenchPitchFocus();
     }
 
     hideBallDeadBanner() {
@@ -10562,6 +10663,7 @@ class BaseballApp {
         if (banner) {
             banner.classList.add('ball-dead-banner--hidden');
         }
+        this._updateBenchPitchFocus();
     }
 
     async onAdditionalPlayYes() {
@@ -11632,8 +11734,54 @@ class BaseballApp {
         }
     }
 
+    // 申告敬遠: 投球を増やさず、何球目からでも（0球でも）四球として打席を完了する
+    async recordIntentionalWalk() {
+        const button = document.getElementById('recordIntentionalWalk');
+        const game = gameManager.currentGame;
+        if (!game || game.status !== 'active' || button.disabled) return;
+
+        // 四球・三振・打球の後は、その打席結果の選択を先に終える
+        const lastPitch = gameManager.currentAtBat?.pitches?.at(-1);
+        if (game.balls >= 4 || game.strikes >= 3 || lastPitch?.result === 'hit') {
+            this.showError(i18n.t('intentionalWalkResultPending'));
+            return;
+        }
+        if (!confirm(i18n.t('intentionalWalkConfirm'))) return;
+
+        button.disabled = true;
+        let journalToken = null;
+        try {
+            // 打席の開始から進塁までを1回の取消で戻せるようにする
+            journalToken = await gameManager.journalBegin(
+                { type: 'recordAtBatResult', detail: 'intentional_walk' }, { atBatStart: !gameManager.currentAtBat });
+            const priorPitchActions = gameManager.currentAtBat ? this.pitchActionHistory : null;
+            if (!gameManager.currentAtBat) {
+                const batter = gameManager.getCurrentBatter();
+                await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+            }
+            await this.finalizeForcedWalk('intentional_walk', i18n.t('intentional_walk'));
+            await gameManager.journalCommit(journalToken);
+            this.pitchActionHistory = [{
+                type: 'intentional_walk', journalSeq: gameManager.journalTopSeq(), priorPitchActions
+            }];
+            this._updatePitchUndoBtn();
+            this.showSuccess(i18n.t('intentionalWalkRecorded'));
+        } catch (error) {
+            gameManager.journalAbort(journalToken);
+            console.error('申告敬遠の記録エラー:', error);
+            this.showError(i18n.t('intentionalWalkFailed'));
+        } finally {
+            button.disabled = false;
+        }
+    }
+
     async processHitByPitch() {
-        // 死球処理
+        await this.finalizeForcedWalk('hit_by_pitch', '死球');
+        this.showSuccess('死球で出塁しました');
+    }
+
+    // 死球・申告敬遠: 打者を一塁へ、走者は押し出される分だけ進める
+    async finalizeForcedWalk(result, resultDetail) {
         const runners = gameManager.currentGame.runnersOnBase;
         const batter = gameManager.getCurrentBatter();
 
@@ -11646,12 +11794,11 @@ class BaseballApp {
         });
 
         // 得点・打順の進行は他の打席結果と同じ finalizeAtBat に任せる
-        const advancement = gameManager.calculateRunnerAdvancement('hit_by_pitch');
-        await this.finalizeAtBat('hit_by_pitch', '死球', advancement, batter);
+        const advancement = gameManager.calculateRunnerAdvancement(result);
+        await this.finalizeAtBat(result, resultDetail, advancement, batter);
 
         this.prepareNextBatter();
         this.clearPitchForm();
-        this.showSuccess('死球で出塁しました');
     }
 
     async processFoulFlyDropped(pitchType = null) {
@@ -12485,11 +12632,7 @@ class BaseballApp {
             this.updateAtBatResultButtonsFiltered(this.filterDroppedThirdStrike(['strikeout', 'strikeout_swinging', 'strikeout_looking', 'strikeout_passed_ball']));
         }
 
-        // 打席結果選択エリアにスクロール
-        const completionSection = document.querySelector('.at-bat-completion');
-        if (completionSection) {
-            completionSection.scrollIntoView({ behavior: 'smooth' });
-        }
+        this._scrollPitchCompletion();
     }
 
     // 無死・一死で一塁に走者がいる場合は打者アウトなので、振り逃げを選択肢から外す
@@ -12499,6 +12642,15 @@ class BaseballApp {
             : results.filter(r => r !== 'strikeout_passed_ball');
     }
 
+    _scrollPitchCompletion() {
+        const completion = document.querySelector('.at-bat-completion');
+        if (completion?.closest('.bench-pitch-focus')) {
+            this._updateBenchPitchFocus();
+        } else {
+            completion?.scrollIntoView({ behavior: 'smooth' });
+        }
+    }
+
     showFairBallResults() {
         this.showSuccess('フェア（打球）です。打席結果を選択してください。');
 
@@ -12506,11 +12658,7 @@ class BaseballApp {
         const fairBallResults = this.getFairBallResults();
         this.updateAtBatResultButtonsFiltered(fairBallResults);
 
-        // 打席結果選択エリアにスクロール
-        const completionSection = document.querySelector('.at-bat-completion');
-        if (completionSection) {
-            completionSection.scrollIntoView({ behavior: 'smooth' });
-        }
+        this._scrollPitchCompletion();
     }
 
     getFairBallResults() {
@@ -12577,6 +12725,11 @@ class BaseballApp {
         const infieldFlyCondition = game && game.outs < 2 &&
             game.runnersOnBase.first && game.runnersOnBase.second;
 
+        // Keep the choice if an unrelated redraw happens before confirmation.
+        const bench = container.closest('.bench-pitch-focus');
+        const existing = Array.from(container.querySelectorAll('.at-bat-result-btn'), button => button.dataset.result);
+        if (bench && existing.length === allowedResults.length && existing.every((value, i) => value === allowedResults[i])) return;
+        const previous = bench ? container.querySelector('.at-bat-result-btn.selected')?.dataset.result : null;
         // 許可された結果のみ表示
         container.innerHTML = allowedResults.map(result => {
             let label = this.formatAtBatResult(result);
@@ -12596,9 +12749,11 @@ class BaseballApp {
 
         // クリックイベントを設定
         container.querySelectorAll('.at-bat-result-btn').forEach(btn => {
+            btn.classList.toggle('selected', btn.dataset.result === previous);
             btn.addEventListener('click', () => {
                 container.querySelectorAll('.at-bat-result-btn').forEach(b => b.classList.remove('selected'));
                 btn.classList.add('selected');
+                this._updateBenchPitchFocus();
             });
         });
     }
@@ -13104,7 +13259,7 @@ class BaseballApp {
         const last = history[history.length - 1];
 
         try {
-            if (last.type === 'pitch' && last.result === 'hit_by_pitch') {
+            if (last.type === 'intentional_walk' || (last.type === 'pitch' && last.result === 'hit_by_pitch')) {
                 if (!last.journalSeq || last.journalSeq !== gameManager.journalTopSeq() ||
                     !await gameManager.journalUndo()) {
                     this.showError('取り消す投球がありません');
@@ -13115,7 +13270,8 @@ class BaseballApp {
                 this.updateGameDisplay();
                 this.updatePitchDisplay();
                 this._updatePitchUndoBtn();
-                this.showSuccess('前球を取り消しました');
+                this.showSuccess(last.type === 'intentional_walk'
+                    ? i18n.t('intentionalWalkUndone') : '前球を取り消しました');
                 return;
             }
 
@@ -13220,7 +13376,9 @@ class BaseballApp {
         }
         btn.disabled = false;
         const last = history[history.length - 1];
-        if (last.type === 'pitch') {
+        if (last.type === 'intentional_walk') {
+            btn.textContent = i18n.t('undoIntentionalWalk');
+        } else if (last.type === 'pitch') {
             const labelMap = {
                 ball: 'ボール', strike_looking: '見逃しST', strike_swinging: '空振りST',
                 foul: 'ファウル', foul_bunt: 'バントFoul', hit: 'フェア', hit_by_pitch: '死球'
@@ -13301,6 +13459,7 @@ class BaseballApp {
         document.querySelectorAll('.pitch-result-btn').forEach(btn => {
             btn.classList.remove('selected');
         });
+        this._updateBenchPitchFocus();
     }
 
     clearAtBatCompletionForm() {
@@ -13313,6 +13472,7 @@ class BaseballApp {
         document.querySelectorAll('.at-bat-result-btn').forEach(btn => {
             btn.classList.remove('selected');
         });
+        this._updateBenchPitchFocus();
     }
 
     updateGameDisplay() {
@@ -13384,6 +13544,7 @@ class BaseballApp {
                 delete button.dataset.gameEndLocked;
             }
         }
+        this._updateBenchPitchFocus();
         if (!game || game.status !== 'pending_confirm') {
             banner.classList.add('hidden');
             return;
@@ -13586,7 +13747,9 @@ class BaseballApp {
             }
 
             // 名前が打順番号と同じ（未登録の場合）は、番号のみ表示
-            const displayText = cleanName === String(batter.battingOrder)
+            const displayText = batter.unknownBatter
+                    ? i18n.t('partialBatterUnknownName')
+                    : cleanName === String(batter.battingOrder)
                 ? `${batter.battingOrder}${suffix}`
                 : `${batter.battingOrder}${suffix} ${cleanName}`;
             console.log('Setting current batter display:', batter, '->', displayText);
@@ -13652,7 +13815,9 @@ class BaseballApp {
     getRunnerDisplayName(runnerId) {
         if (!runnerId) return '';
         if (typeof runnerId === 'object') {
-            return runnerId.name || runnerId.playerName || runnerId.id || String(runnerId);
+            return runnerId.name || runnerId.playerName || (runnerId.unknownOrigin
+                ? i18n.t('partialRunnerUnknownName')
+                : runnerId.id || i18n.t('partialRunnerUnknownName'));
         }
         if (runnerId === 'batter') {
             const batter = gameManager.getCurrentBatter?.();

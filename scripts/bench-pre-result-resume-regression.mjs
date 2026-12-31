@@ -147,7 +147,7 @@ async function runScenario(scenario) {
         await page.reload();
         await page.locator('#loadGameBtn').click();
         await page.locator('.load-game-btn').first().click();
-        await page.locator('#recordPitch').waitFor();
+        await page.locator('#recordPitch').waitFor({state:'attached'});
 
         // 再開: 同じ打席ID・同じ6球・同じカウント表示が保持されること
         const resumed = await snapshot(page);
@@ -173,7 +173,7 @@ async function runScenario(scenario) {
         await page.reload();
         await page.locator('#loadGameBtn').click();
         await page.locator('.load-game-btn').first().click();
-        await page.locator('#recordPitch').waitFor();
+        await page.locator('#recordPitch').waitFor({state:'attached'});
         const reloaded = await snapshot(page);
         assert.equal(reloaded.atBatCount, 1, 'reload keeps one at-bat');
         assert.equal(reloaded.countText, '○○○-○○', 'reload keeps next batter at 0B/0S');
@@ -194,7 +194,7 @@ async function startBenchGame(page) {
     const complete = page.locator('#completePlayerSetup');
     await complete.waitFor({ state: 'visible' });
     await complete.click();
-    await page.locator('#recordPitch').waitFor();
+    await page.locator('#recordPitch').waitFor({state:'attached'});
     // 投球ハンドラの完了を待つための観測（ロジックは変えない）
     await page.evaluate(() => {
         window.__pitchPending = 0;
