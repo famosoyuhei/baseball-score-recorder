@@ -23,7 +23,7 @@ try {
    }
    async function finishError() {
     await c('#atBatResultButtons [data-result="reached_on_error"]');
-    await p.locator('#atBatResultDetail').fill('テスト用メモ');await c('#completeAtBat');
+    await c('.bench-pitch-note summary');await p.locator('#atBatResultDetail').fill('テスト用メモ');await c('#completeAtBat');
     await c('#regularErrorModal .position-btn[data-position="SS"]');
     await c('.advancement-btn[data-from="batter"][data-to="first"]');
     if(loaded)for(const [source,dest] of [['first','second'],['second','third'],['third','home']])

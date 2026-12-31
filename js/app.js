@@ -8947,6 +8947,7 @@ class BaseballApp {
                         <button class="pitch-result-btn" data-result="hit" data-i18n="pitch_hit">フェア（打球）</button>
                         <button class="pitch-result-btn" data-result="hit_by_pitch" data-i18n="pitch_hit_by_pitch">死球</button>
                     </div>
+                    <button type="button" id="recordIntentionalWalk" class="secondary-btn" data-i18n="intentionalWalkButton">${i18n.t('intentionalWalkButton')}</button>
                 </div>
 
                 <div class="baserunning-section" id="baserunningSection" hidden>
@@ -9065,6 +9066,10 @@ class BaseballApp {
 
         document.getElementById('recordPitch').addEventListener('click', () => {
             this.recordPitchData();
+        });
+
+        document.getElementById('recordIntentionalWalk').addEventListener('click', () => {
+            this.recordIntentionalWalk();
         });
 
         document.getElementById('undoLastPitch').addEventListener('click', () => {
@@ -11729,8 +11734,54 @@ class BaseballApp {
         }
     }
 
+    // 申告敬遠: 投球を増やさず、何球目からでも（0球でも）四球として打席を完了する
+    async recordIntentionalWalk() {
+        const button = document.getElementById('recordIntentionalWalk');
+        const game = gameManager.currentGame;
+        if (!game || game.status !== 'active' || button.disabled) return;
+
+        // 四球・三振・打球の後は、その打席結果の選択を先に終える
+        const lastPitch = gameManager.currentAtBat?.pitches?.at(-1);
+        if (game.balls >= 4 || game.strikes >= 3 || lastPitch?.result === 'hit') {
+            this.showError(i18n.t('intentionalWalkResultPending'));
+            return;
+        }
+        if (!confirm(i18n.t('intentionalWalkConfirm'))) return;
+
+        button.disabled = true;
+        let journalToken = null;
+        try {
+            // 打席の開始から進塁までを1回の取消で戻せるようにする
+            journalToken = await gameManager.journalBegin(
+                { type: 'recordAtBatResult', detail: 'intentional_walk' }, { atBatStart: !gameManager.currentAtBat });
+            const priorPitchActions = gameManager.currentAtBat ? this.pitchActionHistory : null;
+            if (!gameManager.currentAtBat) {
+                const batter = gameManager.getCurrentBatter();
+                await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+            }
+            await this.finalizeForcedWalk('intentional_walk', i18n.t('intentional_walk'));
+            await gameManager.journalCommit(journalToken);
+            this.pitchActionHistory = [{
+                type: 'intentional_walk', journalSeq: gameManager.journalTopSeq(), priorPitchActions
+            }];
+            this._updatePitchUndoBtn();
+            this.showSuccess(i18n.t('intentionalWalkRecorded'));
+        } catch (error) {
+            gameManager.journalAbort(journalToken);
+            console.error('申告敬遠の記録エラー:', error);
+            this.showError(i18n.t('intentionalWalkFailed'));
+        } finally {
+            button.disabled = false;
+        }
+    }
+
     async processHitByPitch() {
-        // 死球処理
+        await this.finalizeForcedWalk('hit_by_pitch', '死球');
+        this.showSuccess('死球で出塁しました');
+    }
+
+    // 死球・申告敬遠: 打者を一塁へ、走者は押し出される分だけ進める
+    async finalizeForcedWalk(result, resultDetail) {
         const runners = gameManager.currentGame.runnersOnBase;
         const batter = gameManager.getCurrentBatter();
 
@@ -11743,12 +11794,11 @@ class BaseballApp {
         });
 
         // 得点・打順の進行は他の打席結果と同じ finalizeAtBat に任せる
-        const advancement = gameManager.calculateRunnerAdvancement('hit_by_pitch');
-        await this.finalizeAtBat('hit_by_pitch', '死球', advancement, batter);
+        const advancement = gameManager.calculateRunnerAdvancement(result);
+        await this.finalizeAtBat(result, resultDetail, advancement, batter);
 
         this.prepareNextBatter();
         this.clearPitchForm();
-        this.showSuccess('死球で出塁しました');
     }
 
     async processFoulFlyDropped(pitchType = null) {
@@ -13209,7 +13259,7 @@ class BaseballApp {
         const last = history[history.length - 1];
 
         try {
-            if (last.type === 'pitch' && last.result === 'hit_by_pitch') {
+            if (last.type === 'intentional_walk' || (last.type === 'pitch' && last.result === 'hit_by_pitch')) {
                 if (!last.journalSeq || last.journalSeq !== gameManager.journalTopSeq() ||
                     !await gameManager.journalUndo()) {
                     this.showError('取り消す投球がありません');
@@ -13220,7 +13270,8 @@ class BaseballApp {
                 this.updateGameDisplay();
                 this.updatePitchDisplay();
                 this._updatePitchUndoBtn();
-                this.showSuccess('前球を取り消しました');
+                this.showSuccess(last.type === 'intentional_walk'
+                    ? i18n.t('intentionalWalkUndone') : '前球を取り消しました');
                 return;
             }
 
@@ -13325,7 +13376,9 @@ class BaseballApp {
         }
         btn.disabled = false;
         const last = history[history.length - 1];
-        if (last.type === 'pitch') {
+        if (last.type === 'intentional_walk') {
+            btn.textContent = i18n.t('undoIntentionalWalk');
+        } else if (last.type === 'pitch') {
             const labelMap = {
                 ball: 'ボール', strike_looking: '見逃しST', strike_swinging: '空振りST',
                 foul: 'ファウル', foul_bunt: 'バントFoul', hit: 'フェア', hit_by_pitch: '死球'
