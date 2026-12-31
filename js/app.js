@@ -11736,42 +11736,55 @@ class BaseballApp {
 
     // 申告敬遠: 投球を増やさず、何球目からでも（0球でも）四球として打席を完了する
     async recordIntentionalWalk() {
-        const button = document.getElementById('recordIntentionalWalk');
-        const game = gameManager.currentGame;
-        if (!game || game.status !== 'active' || button.disabled) return;
-
-        // 四球・三振・打球の後は、その打席結果の選択を先に終える
-        const lastPitch = gameManager.currentAtBat?.pitches?.at(-1);
-        if (game.balls >= 4 || game.strikes >= 3 || lastPitch?.result === 'hit') {
+        if (gameManager.currentGame?.balls >= 4) {
             this.showError(i18n.t('intentionalWalkResultPending'));
             return;
         }
-        if (!confirm(i18n.t('intentionalWalkConfirm'))) return;
+        if (!this._canRecordWalk() || !confirm(i18n.t('intentionalWalkConfirm'))) return;
+        await this._recordWalk('intentional_walk', 'intentionalWalk');
+    }
 
-        button.disabled = true;
+    // 三振・打球の後は、その打席結果の選択を先に終える
+    _canRecordWalk() {
+        const game = gameManager.currentGame;
+        if (!game || game.status !== 'active' || this._walkRecording) return false;
+        if (game.strikes >= 3 || gameManager.currentAtBat?.pitches?.at(-1)?.result === 'hit') {
+            this.showError(i18n.t('intentionalWalkResultPending'));
+            return false;
+        }
+        return true;
+    }
+
+    // 投球を増やさずに四球・申告敬遠で打席を完了する。messageKey は i18n キーの接頭辞
+    async _recordWalk(result, messageKey, finalBalls = null) {
+        this._walkRecording = true;
         let journalToken = null;
         try {
             // 打席の開始から進塁までを1回の取消で戻せるようにする
             journalToken = await gameManager.journalBegin(
-                { type: 'recordAtBatResult', detail: 'intentional_walk' }, { atBatStart: !gameManager.currentAtBat });
+                { type: 'recordAtBatResult', detail: result }, { atBatStart: !gameManager.currentAtBat });
             const priorPitchActions = gameManager.currentAtBat ? this.pitchActionHistory : null;
             if (!gameManager.currentAtBat) {
+                const { balls, strikes } = gameManager.currentGame;
                 const batter = gameManager.getCurrentBatter();
                 await gameManager.startAtBat(batter.id ?? batter.name, batter.battingOrder);
+                Object.assign(gameManager.currentGame, { balls, strikes });
             }
-            await this.finalizeForcedWalk('intentional_walk', i18n.t('intentional_walk'));
+            if (finalBalls !== null) gameManager.currentGame.balls = finalBalls;
+            await this.finalizeForcedWalk(result, i18n.t(result));
             await gameManager.journalCommit(journalToken);
             this.pitchActionHistory = [{
-                type: 'intentional_walk', journalSeq: gameManager.journalTopSeq(), priorPitchActions
+                type: result, messageKey, journalSeq: gameManager.journalTopSeq(), priorPitchActions
             }];
             this._updatePitchUndoBtn();
-            this.showSuccess(i18n.t('intentionalWalkRecorded'));
+            this.updateBenchDisplay();
+            this.showSuccess(i18n.t(`${messageKey}Recorded`));
         } catch (error) {
             gameManager.journalAbort(journalToken);
-            console.error('申告敬遠の記録エラー:', error);
-            this.showError(i18n.t('intentionalWalkFailed'));
+            console.error('四球の記録エラー:', error);
+            this.showError(i18n.t(`${messageKey}Failed`));
         } finally {
-            button.disabled = false;
+            this._walkRecording = false;
         }
     }
 
@@ -13259,7 +13272,7 @@ class BaseballApp {
         const last = history[history.length - 1];
 
         try {
-            if (last.type === 'intentional_walk' || (last.type === 'pitch' && last.result === 'hit_by_pitch')) {
+            if (last.messageKey || (last.type === 'pitch' && last.result === 'hit_by_pitch')) {
                 if (!last.journalSeq || last.journalSeq !== gameManager.journalTopSeq() ||
                     !await gameManager.journalUndo()) {
                     this.showError('取り消す投球がありません');
@@ -13270,8 +13283,9 @@ class BaseballApp {
                 this.updateGameDisplay();
                 this.updatePitchDisplay();
                 this._updatePitchUndoBtn();
-                this.showSuccess(last.type === 'intentional_walk'
-                    ? i18n.t('intentionalWalkUndone') : '前球を取り消しました');
+                this.updateBenchDisplay();
+                this.showSuccess(last.messageKey
+                    ? i18n.t(`${last.messageKey}Undone`) : '前球を取り消しました');
                 return;
             }
 
@@ -13376,8 +13390,8 @@ class BaseballApp {
         }
         btn.disabled = false;
         const last = history[history.length - 1];
-        if (last.type === 'intentional_walk') {
-            btn.textContent = i18n.t('undoIntentionalWalk');
+        if (last.messageKey) {
+            btn.textContent = i18n.t(`${last.messageKey}UndoLabel`);
         } else if (last.type === 'pitch') {
             const labelMap = {
                 ball: 'ボール', strike_looking: '見逃しST', strike_swinging: '空振りST',
@@ -15917,11 +15931,12 @@ class BaseballApp {
 
         try {
             if (pitchType === 'ball') {
-                gameManager.currentGame.balls++;
-                if (gameManager.currentGame.balls >= 4) {
-                    this.handleBenchResult('walk');
+                // 4球目は四球として記録する。取消で3ボールに戻るよう、カウントは記録側で進める
+                if (gameManager.currentGame.balls >= 3) {
+                    if (this._canRecordWalk()) this._recordWalk('walk', 'walk', 4);
                     return;
                 }
+                gameManager.currentGame.balls++;
             } else if (pitchType === 'strike') {
                 gameManager.currentGame.strikes++;
                 if (gameManager.currentGame.strikes >= 3) {
@@ -15943,6 +15958,12 @@ class BaseballApp {
 
         console.log(`ベンチモード打席結果: ${resultType}`);
 
+        // 四球は打席結果・成績・打順を残す正規の経路で記録する
+        if (resultType === 'walk') {
+            if (this._canRecordWalk()) this._recordWalk('walk', 'walk');
+            return;
+        }
+
         try {
             // カウントリセット
             gameManager.currentGame.balls = 0;
@@ -15959,9 +15980,8 @@ class BaseballApp {
                     // アウト処理
                     gameManager.currentGame.outs++;
                     break;
-                case 'walk':
                 case 'hbp':
-                    // 四球・死球処理
+                    // 死球処理
                     this.advanceRunnersForce();
                     this.setRunner('first', this.getCurrentBatterName());
                     break;

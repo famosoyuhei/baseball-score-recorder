@@ -1,5 +1,5 @@
 // 回帰テスト: 球ごと記録の「申告敬遠」。0球・途中カウント・満塁で打席結果/成績/打順が残り、
-// 1回の取消で戻り、保存・再開後も保たれること。入力は実UIのみ。
+// ベンチ下段の「四球」と4回目の「ボール」も同じ経路で残ること。1回の取消で戻り、保存・再開後も保たれること。入力は実UIのみ。
 // 実行: npm run test:intentional-walk
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -44,9 +44,9 @@ async function run(mode, scenario) {
             const more = page.locator('#noAdditionalPlayBtn');
             if (await more.isVisible()) await more.click();
         };
-        const walk = async () => {
+        const walk = async (selector = '#recordIntentionalWalk') => {
             const before = await seq();
-            await click('#recordIntentionalWalk');
+            await click(selector);
             await settled(before);
         };
         const undo = async order => {
@@ -131,6 +131,51 @@ try {
         });
         console.log(`PASS ${mode}: 連続敬遠と満塁押し出し`);
     }
+    await run('bench', async t => {
+        const start = await t.state();
+        await t.walk('#benchWalkBtn');
+        const done = await t.state();
+        assert.deepEqual(done, { ...start, order: 2, bases: ['first'], results: ['walk'], walks: 1, allowed: 1 });
+        await t.undo(1);
+        assert.deepEqual(await t.state(), start, '1回の取消で打席前に戻る');
+        await t.walk('#benchWalkBtn');
+        await t.reopen();
+        assert.deepEqual(await t.state(), done, '再開後も打順と記録が残る');
+        await t.pitch('ball');
+        await t.pitch('strike_looking');
+        const mid = await t.state();
+        await t.walk('#benchWalkBtn');
+        assert.deepEqual((await t.state()).results, ['walk', 'walk']);
+        assert.equal((await t.state()).pitches, mid.pitches, '投球数は増えない');
+        await t.undo(2);
+        assert.deepEqual(await t.state(), mid, '取消で同じ打席とカウントに戻る');
+        await t.walk('#benchWalkBtn');
+        await t.walk('#benchWalkBtn');
+        await t.walk('#benchWalkBtn');
+        const forced = await t.state();
+        assert.deepEqual([forced.score, forced.order, forced.bases.length, forced.walks], [1, 5, 3, 4], '押し出しで1点');
+    });
+    console.log('PASS bench: 下段の四球ボタンの記録・取消・再開・押し出し');
+
+    await run('bench', async t => {
+        for (let i = 0; i < 3; i += 1) await t.click('#benchBallBtn');
+        assert.deepEqual((await t.state()).count, [3, 0]);
+        await t.walk('#benchBallBtn');
+        const done = await t.state();
+        assert.deepEqual([done.results, done.order, done.count, done.walks], [['walk'], 2, [0, 0], 1]);
+        assert.deepEqual(await t.page.evaluate(async () => {
+            const inning = (await storage.getInningsByGame(gameManager.currentGame.id))[0];
+            return (await storage.getAtBatsByInning(inning.id))[0].finalCount;
+        }), { balls: 4, strikes: 0 }, '4ボールの四球として残る');
+        await t.undo(1);
+        assert.deepEqual((await t.state()).count, [3, 0], '取消で3ボールに戻る');
+        await t.pitch('hit');
+        const before = await t.state();
+        await t.click('#benchWalkBtn');
+        assert.deepEqual(await t.state(), before, '打球の結果待ちでは四球にならない');
+    });
+    console.log('PASS bench: 下段のボール4回で四球・取消・結果待ちの保護');
+
     await run('tv', async t => {
         await t.pitch('hit');
         const before = await t.state();
