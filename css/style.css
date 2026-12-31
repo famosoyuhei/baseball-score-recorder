@@ -7504,3 +7504,27 @@ button.disabled,
         grid-template-columns: 1fr;
     }
 }
+
+/* Bench pitch recording: show controls only for the current step. */
+.bench-pitch-focus .bench-pitch-next {
+    font-weight: 700;
+    margin: .5rem 0;
+}
+.bench-pitch-focus:not([data-pitch-phase="pitch"]) :is(.pitch-result-section, #recordPitch, #baserunningSection),
+.bench-pitch-focus:not([data-pitch-phase="result"]) .at-bat-completion,
+.bench-pitch-focus:is([data-pitch-phase="resume"], [data-pitch-phase="end"]) .bench-pitch-next,
+.bench-pitch-focus[data-pitch-phase="end"] .pitch-controls,
+.bench-pitch-focus :is(#undoLastPitch, #undoLastAtBatBtn):disabled,
+.bench-pitch-focus .bench-pitch-note [hidden],
+.bench-pitch-focus .earned-runs-adjust:not(:has(button:not(:disabled))) {
+    display: none;
+}
+.bench-pitch-focus :is(#baserunningSection, .bench-pitch-note) summary {
+    cursor: pointer;
+    font-weight: 600;
+    min-height: 44px;
+    padding: .65rem .25rem;
+}
+.bench-pitch-focus :is(#recordPitch, #completeAtBat) {
+    min-height: 44px;
+}

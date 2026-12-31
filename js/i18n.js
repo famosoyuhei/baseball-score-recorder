@@ -822,6 +822,10 @@ class I18n {
 
                 // 投球結果ラベル
                 pitchResult: '投球結果',
+                benchPitchNextPitch: '次の一球：投球結果を選択',
+                benchPitchNextResult: '打席終了：打席結果を選んで確定',
+                partialBatterUnknownName: '打者不明',
+                partialRunnerUnknownName: '走者不明',
                 pitch_ball: '見逃しボール',
                 pitch_strike_looking: '見逃しストライク',
                 pitch_strike_swinging: '空振り（チップ捕球含む）',
@@ -1685,6 +1689,10 @@ class I18n {
 
                 // Pitch result labels
                 pitchResult: 'Pitch Result',
+                benchPitchNextPitch: 'Next pitch: choose the pitch result',
+                benchPitchNextResult: 'Plate appearance ended: choose and confirm the result',
+                partialBatterUnknownName: 'Unknown batter',
+                partialRunnerUnknownName: 'Unknown runner',
                 pitch_ball: 'Ball',
                 pitch_strike_looking: 'Called Strike',
                 pitch_strike_swinging: 'Swinging Strike (incl. foul tip caught)',
@@ -2544,6 +2552,10 @@ class I18n {
 
                 // Etiquetas de resultado de lanzamiento
                 pitchResult: 'Resultado del Lanzamiento',
+                benchPitchNextPitch: 'Siguiente lanzamiento: elige el resultado',
+                benchPitchNextResult: 'Turno al bate terminado: elige y confirma el resultado',
+                partialBatterUnknownName: 'Bateador desconocido',
+                partialRunnerUnknownName: 'Corredor desconocido',
                 pitch_ball: 'Bola',
                 pitch_strike_looking: 'Strike Cantado',
                 pitch_strike_swinging: 'Strike Swing (incl. foul tip atrapado)',
@@ -3403,6 +3415,10 @@ class I18n {
 
                 // Rótulos de resultado de arremesso
                 pitchResult: 'Resultado do Arremesso',
+                benchPitchNextPitch: 'Próximo arremesso: selecione o resultado',
+                benchPitchNextResult: 'Turno ao bastão encerrado: selecione e confirme o resultado',
+                partialBatterUnknownName: 'Rebatedor desconhecido',
+                partialRunnerUnknownName: 'Corredor desconhecido',
                 pitch_ball: 'Bola',
                 pitch_strike_looking: 'Strike Chamado',
                 pitch_strike_swinging: 'Swing e Falta (incl. foul tip pego)',
